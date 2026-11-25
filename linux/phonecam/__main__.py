@@ -24,6 +24,22 @@ from .receiver import Receiver  # noqa: E402
 log = logging.getLogger("phonecam")
 
 
+def warn_old_loopback(version_file: str = "/sys/module/v4l2loopback/version") -> None:
+    """v4l2loopback before 0.13 lets a second camera app, on closing, end the first app's video."""
+    try:
+        with open(version_file) as f:
+            version = f.read().strip()
+    except OSError:
+        version = ""  # 0.12.x builds from v4l2loopback-dkms don't report one
+    parts = version.split(".")
+    if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit() and (int(parts[0]), int(parts[1])) >= (0, 13):
+        log.info("v4l2loopback %s", version)
+        return
+    log.warning("v4l2loopback %s is older than 0.13: a second camera app closing can end other apps' video. "
+                "Run linux/install/install.sh and reboot to use the kernel's newer v4l2loopback.",
+                version or "(unknown version)")
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     Gst.init(None)
     device = args.device
@@ -34,6 +50,8 @@ def cmd_run(args: argparse.Namespace) -> int:
             log.error("no v4l2loopback device labelled %r (loopback devices: %s). Load v4l2loopback "
                       "with card_label=\"%s\" or pass --device /dev/videoN", CAMERA_LABEL, others, CAMERA_LABEL)
             return 2
+    if args.sink == "v4l2":
+        warn_old_loopback()
 
     loop = GLib.MainLoop()
     exit_code = 0

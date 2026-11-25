@@ -5,12 +5,16 @@ Status as of 2026-11-25. Steps 1–4 are built and tested; step 8 is started; th
 ## Running it
 
 ```
-cd linux
-python3 -m unittest discover -s tests -t .                  # 20 tests, ~58 s; test_v4l2 needs a free loopback
-tools/fakephone                                             # phone side on 127.0.0.1:7341 (SIGUSR1 = 720p, SIGUSR2 = flip)
-python3 -m phonecam run --device /dev/video4 --stats 5      # until the loopback is relabelled "iPhone Camera"
-python3 -m http.server 8734 -d tools  # then open http://localhost:8734/camtest.html?label=Iriun%20Webcam
+linux/install/install.sh --disable-conflicting   # once: module config, user service (asks for sudo)
+journalctl --user -u phonecam -f                 # the installed service's log
+systemctl --user stop phonecam                   # before running the tests (they need the camera free)
+cd linux && python3 -m unittest discover -s tests -t .   # 26 tests, ~60 s
+tools/fakephone                                  # phone side on 127.0.0.1:7341 (SIGUSR1 = 720p, SIGUSR2 = flip)
+python3 -m phonecam run --stats 5                # the service from the checkout
+python3 -m http.server 8734 -d tools             # then open http://localhost:8734/camtest.html
 ```
+
+The installed service runs a *copy* of `phonecam/` (in `~/.local/share/phonecam`); rerun install.sh to update it.
 
 ## Shape
 
@@ -76,7 +80,7 @@ vapostproc 14–21% (including the 709->601 conversion), live on the software fa
 | 4 | Real device: `/dev/videoN` read back by an independent reader; browser check | `tests/test_v4l2.py`; headless Chrome via `tools/camtest.html?report=1`: 5 unplug/replug + 720p, track never ended | done |
 | 5 | usbmuxd: native client for `/var/run/usbmuxd` (Listen for attach/detach, Connect to 7341). No new deps; `iproxy` stays a dev fallback via `--connect tcp://127.0.0.1:7341` | fake usbmuxd socket in tests | todo |
 | 6 | Status: JSON over `$XDG_RUNTIME_DIR/phonecam.sock`; `phonecam status` prints link, bitrate, fps, RTT, drops, decoder, mode | unit + fakephone | todo |
-| 7 | Install: `/etc/modprobe.d/phonecam.conf`, detect and report Iriun's conf (never delete it), `modules-load.d`, systemd user unit, `install.sh` | shellcheck + dry-run | todo |
+| 7 | Install: `install/install.sh` puts modprobe, modules-load and depmod configs in place (depmod override prefers the kernel's v4l2loopback 0.15.3 over the 0.12 dkms build that Iriun's package depends on), refuses on other v4l2loopback configs unless `--disable-conflicting` (renames, never deletes; `--uninstall` restores), installs a user service (`Restart=always`). The service warns if the module is older than 0.13 | `tests/test_install.py`: full install/rerun/uninstall in a temp root, dry run, modprobe and depmod reading our configs | done on this laptop 2026-11-25; reboot check pending |
 | 8 | Hardening: `vapostproc` on the GPU (done), colour (done, see open items), lag measurement, cold-boot test | manual + browser | started |
 
 ## Open items

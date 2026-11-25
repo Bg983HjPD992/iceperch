@@ -1,0 +1,13 @@
+[Unit]
+Description=phonecam: iPhone as a webcam (keeps the "iPhone Camera" virtual camera open)
+# Keep retrying forever: the camera must come back whatever happened.
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStart=%h/.local/bin/phonecam run --stats 60
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target
