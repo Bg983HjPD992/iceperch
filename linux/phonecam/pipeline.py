@@ -63,6 +63,10 @@ def device_colorimetry(device_caps: Gst.Caps) -> str:
     usable = device_caps.intersect(Gst.Caps.from_string(f"{OUT_CAPS_BASE},interlace-mode=progressive"))
     if usable.is_empty():
         raise RuntimeError(f"device cannot take {OUT_CAPS_BASE}; it offers {device_caps.to_string()}")
+    # Label the device with what the pixels really are when it lets us (v4l2loopback >= 0.13 does;
+    # 0.12 only offers 2:4:7:1), so readers that honour the label decode correctly.
+    if usable.can_intersect(Gst.Caps.from_string(f"video/x-raw,colorimetry={VALUES_COLORIMETRY}")):
+        return VALUES_COLORIMETRY
     return usable.fixate().get_structure(0).get_string("colorimetry") or DEFAULT_COLORIMETRY
 H264_CAPS = "video/x-h264,stream-format=byte-stream,alignment=au"
 FRAME_NS = Gst.SECOND // FPS

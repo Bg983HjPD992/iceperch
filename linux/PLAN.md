@@ -6,7 +6,7 @@ Status as of 2026-11-25. Steps 1–4 are built and tested; step 8 is started; th
 
 ```
 cd linux
-python3 -m unittest discover -s tests -t .                  # 15 tests, ~50 s; test_v4l2 needs a free loopback
+python3 -m unittest discover -s tests -t .                  # 17 tests, ~55 s; test_v4l2 needs a free loopback
 tools/fakephone                                             # phone side on 127.0.0.1:7341 (SIGUSR1 = 720p, SIGUSR2 = flip)
 python3 -m phonecam run --device /dev/video4 --stats 5      # until the loopback is relabelled "iPhone Camera"
 python3 -m http.server 8734 -d tools  # then open http://localhost:8734/camtest.html?label=Iriun%20Webcam
@@ -74,18 +74,20 @@ vapostproc 17–21%, live on the software fallback 85% before the colour fix (co
 
 ## Open items
 
-- **Colour: resolved 2026-11-25, no protocol change.** Writing known Y'CbCr patches straight to the loopback
-  showed that Chrome displays it as **BT.709** limited range (error 1, against 94 for BT.601), ignoring the
-  2:4:7:1 (BT.601) label that v4l2loopback 0.12 insists on. So live video stays BT.709 values and is only
-  relabelled (`capssetter`), never converted. The phone keeps sending standard BT.709 HD. Verified through
-  the full chain (H.264 patches → service on the software decoder → Chrome): all patches within 1 unit of
-  the source colours; the old 709→601 conversion would have been off by up to 39. `tests/test_colour.py`
-  guards both decode paths. Firefox and native apps (Zoom) are unmeasured: repeat the check with
-  `camtest.html?report=1&patches=8` there before v1.
-- **GStreamer readers kill other readers (v4l2loopback 0.12).** When a `gst v4l2src` reader closes, other
-  readers' streams end. Reproduced: Chrome's track ended when a gst one-frame grab finished; ffmpeg grabs
-  and plain open/close did not. Affects GStreamer camera apps (Cheese, GNOME Snapshot) running beside a
-  meeting. Not fixable in phonecam; check whether v4l2loopback 0.13+ fixes it before v1.
+- **Colour: Chrome and Firefox disagree (2026-11-25).** Measured with known Y'CbCr patches through the full
+  chain (`camtest.html?report=1&patches=8`): Chrome shows the loopback as **BT.709** limited range whatever
+  the label (error 1, against 94 for BT.601); Firefox at 1920x1080 shows it as **BT.601** whatever the label
+  (error 6 against 101), on both v4l2loopback 0.12 (label 2:4:7:1) and 0.15.3 (label bt709, confirmed via
+  `VIDIOC_G_FMT`). No single set of values is exact in both. Current choice: BT.709 values (exact in Chrome;
+  in Firefox saturated colours lose ~10%, skin moves ~5 units). The service labels the device bt709 when
+  the module allows it (0.13+), else 2:4:7:1. `tests/test_colour.py` guards both decode paths.
+  Undecided: switch to BT.601 values if meetings run in Firefox. Native apps (Zoom) unmeasured.
+- **Second camera app (v4l2loopback 0.12 vs 0.15.3).** On 0.12, when a `gst v4l2src` reader closes, other
+  readers' streams end (Chrome's track ended after a gst one-frame grab). 0.15.3 ships with Ubuntu's kernel
+  (`/lib/modules/$(uname -r)/ubuntu/dkms/v4l2loopback/`) but is shadowed by the 0.12.7 `v4l2loopback-dkms`
+  package in `updates/dkms/`. On 0.15.3, while one app streams, a second app (gst or ffmpeg) is refused with
+  EBUSY and the first is never disturbed, like a real USB webcam. All 17 tests pass on 0.15.3. Step 7 must
+  make the 0.15.3 module the one that loads (check whether Iriun needs the dkms package).
 - The browser check used headless Chrome 158 with a throwaway profile (`--use-fake-ui-for-media-stream`,
   real device), because the Chrome extension was not connected. Headless Chrome *presented* only 21–26 fps
   while fakephone was encoding (software rendering under CPU contention); the device delivered 30.0 fps
