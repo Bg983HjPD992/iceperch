@@ -169,6 +169,7 @@ def build_snapshot(*, version: str, started_at: float, output, receiver, meter: 
             "info": s.phone,
             "rtt_ms": None if s.rtt_ms is None else round(s.rtt_ms, 2),
             "last_error": s.last_error,
+            "waiting_reason": s.waiting_reason,
         },
         "stream": {
             "mbps": r("bytes", 8 / 1e6) if s.state == "connected" else None,
@@ -221,8 +222,9 @@ def format_status(st: dict) -> str:
         lines.append(f"  stream   {_num(sm['mbps'])} Mbps, {_num(sm['fps_received'])} fps received, "
                      f"{_num(sm['fps_decoded'])} decoded, round trip {_num(ph['rtt_ms'], unit=' ms')}")
     else:
-        why = f" (last: {ph['last_error']})" if ph["last_error"] else ""
-        lines.append(f"  phone    not connected, looking at {ph['target']}{why}")
+        why = ph.get("waiting_reason") or (f"last connection ended: {ph['last_error']}" if ph["last_error"]
+                                           else "connecting")
+        lines.append(f"  phone    not connected via {ph['target']}: {why}")
     lines.append(f"  decoder  {decoder}")
     lines.append(f"  drops    {sm['dropped_waiting_for_keyframe']} frames waiting for a keyframe; "
                  f"{ph['connects']} connection{'s' if ph['connects'] != 1 else ''} since start")

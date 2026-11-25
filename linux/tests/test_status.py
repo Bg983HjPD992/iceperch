@@ -65,10 +65,11 @@ class FormatTest(unittest.TestCase):
         self.assertNotIn("older than", text)
 
     def test_disconnected_and_old_module(self):
-        st = self.snapshot(state="waiting", connected_s=None, rtt_ms=None, last_error="Connection refused")
+        st = self.snapshot(state="waiting", connected_s=None, rtt_ms=None, last_error="phone closed the connection",
+                           waiting_reason="iPhone plugged in, but the phonecam app is not open", target="USB (usbmuxd)")
         st["camera"].update(mode="placeholder", module_version=None)
         text = ST.format_status(st)
-        self.assertIn("not connected, looking at tcp://127.0.0.1:7341 (last: Connection refused)", text)
+        self.assertIn("not connected via USB (usbmuxd): iPhone plugged in, but the phonecam app is not open", text)
         self.assertNotIn("Mbps", text)
         self.assertIn("older than 0.13", text)
 

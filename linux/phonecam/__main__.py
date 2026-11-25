@@ -1,6 +1,6 @@
 """phonecam command line.
 
-    phonecam run [--connect tcp://127.0.0.1:7341] [--device /dev/videoN] [--decoder NAME] [--stats S]
+    phonecam run [--connect usbmux | tcp://127.0.0.1:7341] [--device /dev/videoN] [--decoder NAME] [--stats S]
     phonecam status [--json]
 """
 
@@ -89,7 +89,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     def tick() -> bool:
         nonlocal ticks
         snap = ST.build_snapshot(version=__version__, started_at=started_at, output=output, receiver=receiver,
-                                 meter=meter, target=args.connect, label=label)
+                                 meter=meter, target=receiver.connector.describe(), label=label)
         server.publish(snap)
         ticks += 1
         if args.stats and ticks % args.stats == 0:
@@ -140,8 +140,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--version", action="version", version=__version__)
     sub = ap.add_subparsers(dest="cmd", required=True)
     run = sub.add_parser("run", help="run the service in the foreground")
-    run.add_argument("--connect", default="tcp://127.0.0.1:7341",
-                     help="phone address (default tcp://127.0.0.1:7341: fakephone, or iproxy 7341 7341)")
+    run.add_argument("--connect", default="usbmux",
+                     help="where the phone is: usbmux (default: an iPhone on USB, via usbmuxd), "
+                          "usbmux:///path/to/usbmuxd.sock, or tcp://host:port (fakephone: tcp://127.0.0.1:7341)")
     run.add_argument("--device", help="v4l2loopback device (default: the one labelled 'iPhone Camera')")
     run.add_argument("--sink", choices=("v4l2", "fake"), default="v4l2", help="fake: no device, for testing")
     run.add_argument("--decoder", choices=("vah264dec", "avdec_h264"),

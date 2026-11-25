@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
 from . import protocol as P
+from . import usbmux
 from .pipeline import OutputPipeline
 
 log = logging.getLogger("phonecam.receiver")
@@ -36,20 +37,95 @@ class Stats:
     rtt_ms: float | None = None
     phone: dict = field(default_factory=dict)
     connected_at: float | None = None
-    last_error: str = ""
+    last_error: str = ""           # why the last connection ended
+    waiting_reason: str = ""       # why there is no connection right now ("" while connected)
 
 
-def parse_target(target: str) -> tuple[str, int]:
+class NoPhone(Exception):
+    """No connection possible right now; the message says why, in words for `phonecam status`."""
+
+
+class TcpConnector:
+    """tcp://host:port: fakephone, or a phone port forwarded by `iproxy`."""
+
+    def __init__(self, host: str, port: int) -> None:
+        self.host, self.port = host, port
+
+    def describe(self) -> str:
+        return f"tcp://{self.host}:{self.port}"
+
+    def start(self) -> None:
+        pass
+
+    def stop(self) -> None:
+        pass
+
+    def open(self) -> socket.socket:
+        try:
+            return socket.create_connection((self.host, self.port), timeout=CONNECT_TIMEOUT_S)
+        except OSError as e:
+            raise NoPhone(f"nothing answers at {self.host}:{self.port} ({e.strerror or e})") from None
+
+    def wait(self, timeout: float, stopping: threading.Event) -> None:
+        stopping.wait(timeout)
+
+
+class UsbmuxConnector:
+    """usbmux[:///path/to/usbmuxd.sock]: the newest iPhone attached over USB, port 7341, via usbmuxd."""
+
+    def __init__(self, socket_path: str = usbmux.DEFAULT_SOCKET, port: int = P.DEFAULT_PORT) -> None:
+        self.port = port
+        self.watcher = usbmux.DeviceWatcher(socket_path)
+
+    def describe(self) -> str:
+        return "USB (usbmuxd)"
+
+    def start(self) -> None:
+        self.watcher.start()
+
+    def stop(self) -> None:
+        self.watcher.stop()
+
+    def open(self) -> socket.socket:
+        dev = self.watcher.newest()
+        if dev is None:
+            raise NoPhone("no iPhone plugged in over USB")
+        try:
+            sock = usbmux.connect_device(dev.device_id, self.port, self.watcher.socket_path)
+        except usbmux.UsbmuxError as e:
+            if e.number == usbmux.RESULT_CONNREFUSED:
+                raise NoPhone("iPhone plugged in, but the phonecam app is not open") from None
+            raise NoPhone(f"iPhone plugged in, but {e}") from None
+        except OSError as e:
+            raise NoPhone(f"iPhone plugged in, but usbmuxd is not answering ({e.strerror or e})") from None
+        sock.settimeout(CONNECT_TIMEOUT_S)
+        return sock
+
+    def wait(self, timeout: float, stopping: threading.Event) -> None:
+        # Wake as soon as a phone is plugged in or unplugged, not just at the end of the backoff.
+        deadline = time.monotonic() + timeout
+        while not stopping.is_set() and (left := deadline - time.monotonic()) > 0:
+            if self.watcher.changed.wait(min(left, 0.1)):
+                self.watcher.changed.clear()
+                return
+
+
+def parse_target(target: str) -> TcpConnector | UsbmuxConnector:
     u = urlparse(target)
-    if u.scheme != "tcp" or not u.hostname:
-        raise ValueError(f"unsupported --connect target {target!r} (v1 supports tcp://host:port)")
-    return u.hostname, u.port or P.DEFAULT_PORT
+    if u.scheme == "tcp" and u.hostname:
+        return TcpConnector(u.hostname, u.port or P.DEFAULT_PORT)
+    if target == "usbmux":
+        return UsbmuxConnector()
+    if u.scheme == "usbmux" and u.path:
+        return UsbmuxConnector(u.path)
+    raise ValueError(f"unsupported --connect target {target!r} (use usbmux, usbmux:///path/to/socket "
+                     "or tcp://host:port)")
 
 
 class Receiver(threading.Thread):
     def __init__(self, target: str, output: OutputPipeline) -> None:
         super().__init__(daemon=True, name="receiver")
-        self.host, self.port = parse_target(target)
+        self.connector = parse_target(target)
         self.output = output
         self.stats = Stats()
         self._stopping = threading.Event()
@@ -65,20 +141,26 @@ class Receiver(threading.Thread):
                 pass
 
     def run(self) -> None:
+        self.connector.start()
+        try:
+            self._run()
+        finally:
+            self.connector.stop()
+
+    def _run(self) -> None:
         attempt = 0
-        announced_wait = False
         while not self._stopping.is_set():
             try:
-                sock = socket.create_connection((self.host, self.port), timeout=CONNECT_TIMEOUT_S)
-            except OSError as e:
-                if not announced_wait:
-                    log.info("waiting for phone at %s:%d (%s)", self.host, self.port, e.strerror or e)
-                    announced_wait = True
-                self._stopping.wait(BACKOFF_S[min(attempt, len(BACKOFF_S) - 1)])
+                sock = self.connector.open()
+            except NoPhone as e:
+                if str(e) != self.stats.waiting_reason:
+                    log.info("waiting for phone via %s: %s", self.connector.describe(), e)
+                    self.stats.waiting_reason = str(e)
+                self.connector.wait(BACKOFF_S[min(attempt, len(BACKOFF_S) - 1)], self._stopping)
                 attempt += 1
                 continue
             attempt = 0
-            announced_wait = False
+            self.stats.waiting_reason = ""
             try:
                 self._session(sock)
             except (OSError, P.ProtocolError, TimeoutError) as e:
@@ -96,7 +178,8 @@ class Receiver(threading.Thread):
 
     def _session(self, sock: socket.socket) -> None:
         self._sock = sock
-        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        if sock.family in (socket.AF_INET, socket.AF_INET6):  # usbmux tunnels are Unix sockets
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         sock.settimeout(0.5)
         reader = P.MessageReader()
 

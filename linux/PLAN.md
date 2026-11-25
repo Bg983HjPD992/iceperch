@@ -9,9 +9,9 @@ linux/install/install.sh --disable-conflicting   # once: module config, user ser
 phonecam status                                  # what the installed service is doing
 journalctl --user -u phonecam -f                 # the installed service's log
 systemctl --user stop phonecam                   # before running the tests (they need the camera free)
-cd linux && python3 -m unittest discover -s tests -t .   # 33 tests, ~75 s
+cd linux && python3 -m unittest discover -s tests -t .   # 37 tests, ~85 s
 tools/fakephone                                  # phone side on 127.0.0.1:7341 (SIGUSR1 = 720p, SIGUSR2 = flip)
-python3 -m phonecam run --stats 5                # the service from the checkout
+python3 -m phonecam run --connect tcp://127.0.0.1:7341 --stats 5   # checkout service, fakephone (default: usbmux)
 python3 -m http.server 8734 -d tools             # then open http://localhost:8734/camtest.html
 ```
 
@@ -81,7 +81,7 @@ vapostproc 14–21% (including the 709->601 conversion), live on the software fa
 | 2 | Output pipeline: placeholder ⇄ live switching via compositor | `tests/test_switching.py` (appsink, VA + software) | done |
 | 3 | Receiver: TCP connect, backoff (≤ 1 s), 2 s liveness, keyframe gate, PING/PONG | `tests/test_switching.py` | done (minimal) |
 | 4 | Real device: `/dev/videoN` read back by an independent reader; browser check | `tests/test_v4l2.py`; headless Chrome via `tools/camtest.html?report=1`: 5 unplug/replug + 720p, track never ended | done |
-| 5 | usbmuxd: native client for `/var/run/usbmuxd` (Listen for attach/detach, Connect to 7341). No new deps; `iproxy` stays a dev fallback via `--connect tcp://127.0.0.1:7341` | fake usbmuxd socket in tests | todo |
+| 5 | usbmuxd: `phonecam/usbmux.py`, stdlib only (plistlib). A watcher thread waits for `/var/run/usbmuxd` (udev starts usbmuxd on plug-in and it exits after the last unplug), Listens, tracks USB-attached iPhones (Network entries ignored), treats daemon exit as "all unplugged". The receiver Connects to port 7341 on the newest one; plug/unplug wakes it immediately. `--connect usbmux` is the default; `tcp://` stays for fakephone/`iproxy`. Status says why it waits: no iPhone / app not open | `tests/test_usbmux.py` against `tests/fakemux.py` (same wire format, tunnels to fakephone): daemon comes and goes, Wi-Fi entries ignored, PortNumber byte order, refused when the app is closed, full plug/open/unplug/replug through the service | done against the fake; real usbmuxd check with the phone pending |
 | 6 | Status: the service rebuilds a JSON snapshot every second (5 s rate window) and serves it on `$XDG_RUNTIME_DIR/phonecam.sock` (0600, one JSON line per connection). `phonecam status [--json]` shows mode, fps out/received/decoded, Mbps, round trip (laptop now PINGs every 1 s), keyframe-gate drops, connections, decoder, module version. A second service refuses to start while one answers on the socket; stale sockets are replaced | `tests/test_status.py`: rate meter, formatting, end to end against fakephone (connect, flip, unplug, second instance, stale socket, SIGTERM cleanup) | done |
 | 7 | Install: `install/install.sh` puts modprobe, modules-load and depmod configs in place (depmod override prefers the kernel's v4l2loopback 0.15.3 over the 0.12 dkms build that Iriun's package depends on), refuses on other v4l2loopback configs unless `--disable-conflicting` (renames, never deletes; `--uninstall` restores), installs a user service (`Restart=always`). The service warns if the module is older than 0.13 | `tests/test_install.py`: full install/rerun/uninstall in a temp root, dry run, modprobe and depmod reading our configs | done on this laptop 2026-11-25; reboot check pending |
 | 8 | Hardening: `vapostproc` on the GPU (done), colour (done, see open items), lag measurement, cold-boot test | manual + browser | started |
@@ -121,5 +121,3 @@ vapostproc 14–21% (including the 709->601 conversion), live on the software fa
   probably because a GStreamer reader was killed mid-`REQBUFS` while being traced. The reload fixed that.
 - The loaded loopback is still Iriun's (`/dev/video4`, label "Iriun Webcam"). Relabelling needs the modprobe
   conf changed and the module reloaded (sudo, Iriun stopped). Until step 7, run with `--device /dev/video4`.
-- usbmux: write our own small client rather than depend on `pymobiledevice3` (not installed) or shell out to
-  `iproxy` (`libusbmuxd-tools`, not installed).
