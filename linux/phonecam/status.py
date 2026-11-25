@@ -1,0 +1,234 @@
+"""`phonecam status`: the service publishes a JSON snapshot on a Unix socket; the CLI prints it.
+
+Wire format: connect to the socket, read one JSON object terminated by a newline; the service then closes
+the connection. The snapshot is rebuilt once a second on the main loop (rates over the last few seconds),
+so serving it never touches pipeline state from another thread.
+"""
+
+from __future__ import annotations
+
+import collections
+import json
+import logging
+import os
+import socket
+import stat
+import threading
+import time
+
+log = logging.getLogger("phonecam.status")
+
+RATE_WINDOW_S = 5.0
+SOCKET_NAME = "phonecam.sock"
+
+
+def default_socket_path() -> str:
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if runtime and os.path.isdir(runtime):
+        return os.path.join(runtime, SOCKET_NAME)
+    return f"/tmp/phonecam-{os.getuid()}.sock"
+
+
+class AlreadyRunning(RuntimeError):
+    pass
+
+
+class RateMeter:
+    """Per-second rates of monotonically increasing counters, over the last RATE_WINDOW_S seconds."""
+
+    def __init__(self, window_s: float = RATE_WINDOW_S) -> None:
+        self.window_s = window_s
+        self.samples: collections.deque[tuple[float, dict[str, int]]] = collections.deque()
+
+    def add(self, counters: dict[str, int], now: float | None = None) -> None:
+        now = time.monotonic() if now is None else now
+        self.samples.append((now, dict(counters)))
+        while len(self.samples) > 2 and now - self.samples[1][0] >= self.window_s:
+            self.samples.popleft()
+
+    def rate(self, key: str) -> float | None:
+        if len(self.samples) < 2:
+            return None
+        (t0, c0), (t1, c1) = self.samples[0], self.samples[-1]
+        if t1 <= t0 or key not in c0 or key not in c1:
+            return None
+        return max(0, c1[key] - c0[key]) / (t1 - t0)
+
+
+class StatusServer(threading.Thread):
+    """Serves the latest snapshot to anyone who connects to the socket (owner only, mode 0600)."""
+
+    def __init__(self, path: str, initial: dict) -> None:
+        super().__init__(daemon=True, name="status")
+        self.path = path
+        self._payload = (json.dumps(initial) + "\n").encode()
+        self._stopping = threading.Event()
+        self._sock = self._bind()
+
+    def _bind(self) -> socket.socket:
+        if os.path.exists(self.path):
+            if not stat.S_ISSOCK(os.lstat(self.path).st_mode):
+                raise RuntimeError(f"{self.path} exists and is not a socket")
+            try:
+                read_status(self.path, timeout=1.0)
+            except (OSError, ValueError):
+                os.unlink(self.path)  # stale: left by a service that died
+            else:
+                raise AlreadyRunning(f"another phonecam is already running (it answers on {self.path})")
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        old_umask = os.umask(0o177)
+        try:
+            sock.bind(self.path)
+        finally:
+            os.umask(old_umask)
+        sock.listen(8)
+        sock.settimeout(0.5)
+        return sock
+
+    def publish(self, snapshot: dict) -> None:
+        self._payload = (json.dumps(snapshot) + "\n").encode()
+
+    def run(self) -> None:
+        while not self._stopping.is_set():
+            try:
+                conn, _ = self._sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            with conn:
+                try:
+                    conn.settimeout(1.0)
+                    conn.sendall(self._payload)
+                except OSError:
+                    pass
+
+    def stop(self) -> None:
+        self._stopping.set()
+        try:
+            self._sock.close()
+        finally:
+            try:
+                os.unlink(self.path)
+            except FileNotFoundError:
+                pass
+
+
+def read_status(path: str, timeout: float = 3.0) -> dict:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(timeout)
+        s.connect(path)
+        data = b""
+        while not data.endswith(b"\n"):
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+    return json.loads(data)
+
+
+def loopback_module_version() -> str | None:
+    try:
+        with open("/sys/module/v4l2loopback/version") as f:
+            return f.read().strip() or None
+    except OSError:
+        return None
+
+
+def build_snapshot(*, version: str, started_at: float, output, receiver, meter: RateMeter,
+                   target: str, label: str | None) -> dict:
+    """Everything `phonecam status` shows. Called on the main loop."""
+    s = receiver.stats
+    now = time.monotonic()
+    out = output.snapshot()
+    meter.add({"received": s.frames, "bytes": s.bytes, "decoded": out["decoded_frames"],
+               "output": out["output_frames"]}, now)
+
+    def r(key: str, scale: float = 1.0) -> float | None:
+        v = meter.rate(key)
+        return None if v is None else round(v * scale, 2)
+
+    return {
+        "version": version,
+        "pid": os.getpid(),
+        "uptime_s": round(now - started_at, 1),
+        "camera": {
+            "device": out["device"],
+            "label": label,
+            "mode": out["mode"],
+            "decoder": out["decoder"],
+            "colorimetry": getattr(output, "colorimetry", None),
+            "output_fps": r("output"),
+            "module_version": loopback_module_version(),
+        },
+        "phone": {
+            "state": s.state,
+            "target": target,
+            "connected_s": None if s.connected_at is None else round(now - s.connected_at, 1),
+            "connects": s.connects,
+            "info": s.phone,
+            "rtt_ms": None if s.rtt_ms is None else round(s.rtt_ms, 2),
+            "last_error": s.last_error,
+        },
+        "stream": {
+            "mbps": r("bytes", 8 / 1e6) if s.state == "connected" else None,
+            "fps_received": r("received") if s.state == "connected" else None,
+            "fps_decoded": r("decoded") if s.state == "connected" else None,
+            "frames": s.frames,
+            "keyframes": s.keyframes,
+            "dropped_waiting_for_keyframe": s.gated_frames,
+        },
+    }
+
+
+def _fmt_duration(seconds: float | None) -> str:
+    if seconds is None:
+        return "-"
+    seconds = int(seconds)
+    d, rem = divmod(seconds, 86400)
+    h, rem = divmod(rem, 3600)
+    m, s = divmod(rem, 60)
+    if d:
+        return f"{d}d {h}h"
+    if h:
+        return f"{h}h {m}m"
+    if m:
+        return f"{m}m {s}s"
+    return f"{s}s"
+
+
+def _num(v: float | None, fmt: str = "{:.1f}", unit: str = "") -> str:
+    return "-" if v is None else fmt.format(v) + unit
+
+
+def format_status(st: dict) -> str:
+    cam, ph, sm = st["camera"], st["phone"], st["stream"]
+    mode = {"live": "live video", "held": "holding the last frame", "placeholder": "placeholder"}.get(
+        cam["mode"], cam["mode"])
+    decoder = {"vah264dec": "vah264dec (GPU)", "avdec_h264": "avdec_h264 (software)"}.get(
+        cam["decoder"], cam["decoder"])
+    lines = [
+        f"phonecam {st['version']}, running {_fmt_duration(st['uptime_s'])} (pid {st['pid']})",
+        f"  camera   {cam['label'] or '?'} ({cam['device'] or 'no device'}): {mode}, "
+        f"{_num(cam['output_fps'])} fps out",
+    ]
+    if ph["state"] == "connected":
+        info = ph["info"] or {}
+        what = ", ".join(x for x in (
+            info.get("device"), f"{info['camera']} camera" if info.get("camera") else None,
+            f"{info.get('width')}x{info.get('height')}@{info.get('fps')}" if info.get("width") else None) if x)
+        lines.append(f"  phone    connected {_fmt_duration(ph['connected_s'])}: {what or '?'}")
+        lines.append(f"  stream   {_num(sm['mbps'])} Mbps, {_num(sm['fps_received'])} fps received, "
+                     f"{_num(sm['fps_decoded'])} decoded, round trip {_num(ph['rtt_ms'], unit=' ms')}")
+    else:
+        why = f" (last: {ph['last_error']})" if ph["last_error"] else ""
+        lines.append(f"  phone    not connected, looking at {ph['target']}{why}")
+    lines.append(f"  decoder  {decoder}")
+    lines.append(f"  drops    {sm['dropped_waiting_for_keyframe']} frames waiting for a keyframe; "
+                 f"{ph['connects']} connection{'s' if ph['connects'] != 1 else ''} since start")
+    mv = cam["module_version"]
+    old = ""
+    if mv is None or tuple(int(x) for x in mv.split(".")[:2] if x.isdigit()) < (0, 13):
+        old = " (older than 0.13: another camera app closing can end this camera's video; run install.sh)"
+    lines.append(f"  module   v4l2loopback {mv or 'unknown'}{old}")
+    return "\n".join(lines)

@@ -6,15 +6,18 @@ Status as of 2026-11-25. Steps 1–4 are built and tested; step 8 is started; th
 
 ```
 linux/install/install.sh --disable-conflicting   # once: module config, user service (asks for sudo)
+phonecam status                                  # what the installed service is doing
 journalctl --user -u phonecam -f                 # the installed service's log
 systemctl --user stop phonecam                   # before running the tests (they need the camera free)
-cd linux && python3 -m unittest discover -s tests -t .   # 26 tests, ~60 s
+cd linux && python3 -m unittest discover -s tests -t .   # 33 tests, ~75 s
 tools/fakephone                                  # phone side on 127.0.0.1:7341 (SIGUSR1 = 720p, SIGUSR2 = flip)
 python3 -m phonecam run --stats 5                # the service from the checkout
 python3 -m http.server 8734 -d tools             # then open http://localhost:8734/camtest.html
 ```
 
-The installed service runs a *copy* of `phonecam/` (in `~/.local/share/phonecam`); rerun install.sh to update it.
+The installed service runs a *copy* of `phonecam/` (in `~/.local/share/phonecam`); rerun install.sh to update it
+(no sudo needed unless its system files changed). A checkout `phonecam run` refuses to start while the
+installed one is running (exit 3); stop the installed one first.
 
 ## Shape
 
@@ -79,7 +82,7 @@ vapostproc 14–21% (including the 709->601 conversion), live on the software fa
 | 3 | Receiver: TCP connect, backoff (≤ 1 s), 2 s liveness, keyframe gate, PING/PONG | `tests/test_switching.py` | done (minimal) |
 | 4 | Real device: `/dev/videoN` read back by an independent reader; browser check | `tests/test_v4l2.py`; headless Chrome via `tools/camtest.html?report=1`: 5 unplug/replug + 720p, track never ended | done |
 | 5 | usbmuxd: native client for `/var/run/usbmuxd` (Listen for attach/detach, Connect to 7341). No new deps; `iproxy` stays a dev fallback via `--connect tcp://127.0.0.1:7341` | fake usbmuxd socket in tests | todo |
-| 6 | Status: JSON over `$XDG_RUNTIME_DIR/phonecam.sock`; `phonecam status` prints link, bitrate, fps, RTT, drops, decoder, mode | unit + fakephone | todo |
+| 6 | Status: the service rebuilds a JSON snapshot every second (5 s rate window) and serves it on `$XDG_RUNTIME_DIR/phonecam.sock` (0600, one JSON line per connection). `phonecam status [--json]` shows mode, fps out/received/decoded, Mbps, round trip (laptop now PINGs every 1 s), keyframe-gate drops, connections, decoder, module version. A second service refuses to start while one answers on the socket; stale sockets are replaced | `tests/test_status.py`: rate meter, formatting, end to end against fakephone (connect, flip, unplug, second instance, stale socket, SIGTERM cleanup) | done |
 | 7 | Install: `install/install.sh` puts modprobe, modules-load and depmod configs in place (depmod override prefers the kernel's v4l2loopback 0.15.3 over the 0.12 dkms build that Iriun's package depends on), refuses on other v4l2loopback configs unless `--disable-conflicting` (renames, never deletes; `--uninstall` restores), installs a user service (`Restart=always`). The service warns if the module is older than 0.13 | `tests/test_install.py`: full install/rerun/uninstall in a temp root, dry run, modprobe and depmod reading our configs | done on this laptop 2026-11-25; reboot check pending |
 | 8 | Hardening: `vapostproc` on the GPU (done), colour (done, see open items), lag measurement, cold-boot test | manual + browser | started |
 

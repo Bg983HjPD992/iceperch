@@ -61,13 +61,18 @@ userctl() {
     if [ -n "$SYSROOT" ]; then say "    (test mode: not run)"; return 0; fi
     systemctl --user "$@"
 }
-# Install a file owned by root (or, in test mode, under SYSROOT).
+# Install a file owned by root (or, in test mode, under SYSROOT). Unchanged files are left alone, so
+# updating phonecam needs no sudo unless its system files changed.
+SYS_CHANGED=0
 sys_install() {  # src dest
+    if cmp -s "$1" "$2"; then say "  = $2 (unchanged)"; return 0; fi
+    SYS_CHANGED=1
     say "  + install $1 -> $2"
     if [ "$DRY" = 1 ]; then return 0; fi
     if [ -n "$SYSROOT" ]; then mkdir -p "$(dirname "$2")"; install -m 644 "$1" "$2"; else sudo install -D -m 644 "$1" "$2"; fi
 }
 sys_mv() {  # src dest
+    SYS_CHANGED=1
     say "  + mv $1 -> $2"
     if [ "$DRY" = 1 ]; then return 0; fi
     if [ -n "$SYSROOT" ]; then mv "$1" "$2"; else sudo mv "$1" "$2"; fi
@@ -157,13 +162,15 @@ do_install() {
         say "  none"
     fi
 
-    step "System files (sudo)"
+    step "System files"
     sys_install "$HERE/phonecam-modprobe.conf" "$MODPROBE_CONF"
     sys_install "$HERE/phonecam-modules-load.conf" "$MODULES_LOAD_CONF"
     sys_install "$HERE/phonecam-depmod.conf" "$DEPMOD_CONF"
     # Rebuild the module index of every installed kernel so the depmod override applies to all of them.
     local k
+    [ "$SYS_CHANGED" = 1 ] || say "  module index: up to date"
     for k in "$MODULES_DIR"/*/modules.dep; do
+        [ "$SYS_CHANGED" = 1 ] || break
         if [ -e "$k" ]; then sysrun depmod -a "$(basename "$(dirname "$k")")"; fi
     done
 
@@ -224,7 +231,7 @@ do_uninstall() {
     run rm -f "$UNIT" "$BIN"
     run rm -rf "$SHARE"
     userctl daemon-reload
-    step "System files (sudo)"
+    step "System files"
     sys_rm "$MODPROBE_CONF"
     sys_rm "$MODULES_LOAD_CONF"
     sys_rm "$DEPMOD_CONF"

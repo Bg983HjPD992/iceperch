@@ -1,0 +1,171 @@
+"""`phonecam status`: the service's status socket, end to end against fakephone, plus the pieces."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from phonecam import status as ST
+
+from .support import FakePhoneProcess, free_port
+
+LINUX = Path(__file__).resolve().parent.parent
+
+
+def phonecam(*args: str, timeout: float = 15) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, "-m", "phonecam", *args], cwd=LINUX, capture_output=True,
+                          text=True, timeout=timeout)
+
+
+class RateMeterTest(unittest.TestCase):
+    def test_rate_over_window(self):
+        m = ST.RateMeter(window_s=5)
+        self.assertIsNone(m.rate("f"))
+        for i in range(11):
+            m.add({"f": i * 30}, now=100.0 + i)
+        self.assertAlmostEqual(m.rate("f"), 30.0)
+        self.assertLessEqual(m.samples[-1][0] - m.samples[0][0], 6)  # old samples dropped
+        self.assertIsNone(m.rate("missing"))
+
+    def test_counter_reset_never_goes_negative(self):
+        m = ST.RateMeter()
+        m.add({"f": 100}, now=0.0)
+        m.add({"f": 10}, now=1.0)
+        self.assertEqual(m.rate("f"), 0)
+
+
+class FormatTest(unittest.TestCase):
+    def snapshot(self, **phone) -> dict:
+        return {
+            "version": "0.1.0", "pid": 1, "uptime_s": 3725.0,
+            "camera": {"device": "/dev/video4", "label": "iPhone Camera", "mode": "live", "decoder": "vah264dec",
+                       "colorimetry": "bt601", "output_fps": 30.0, "module_version": "0.15.3"},
+            "phone": {"state": "connected", "target": "tcp://127.0.0.1:7341", "connected_s": 65.0, "connects": 2,
+                      "info": {"device": "iPhone 14 Pro", "camera": "rear", "width": 1920, "height": 1080,
+                               "fps": 30}, "rtt_ms": 1.25, "last_error": "", **phone},
+            "stream": {"mbps": 24.5, "fps_received": 29.9, "fps_decoded": 29.9, "frames": 10, "keyframes": 1,
+                       "dropped_waiting_for_keyframe": 0},
+        }
+
+    def test_connected(self):
+        text = ST.format_status(self.snapshot())
+        for want in ("running 1h 2m", "iPhone Camera (/dev/video4): live video, 30.0 fps out",
+                     "connected 1m 5s: iPhone 14 Pro, rear camera, 1920x1080@30", "24.5 Mbps",
+                     "round trip 1.2 ms", "vah264dec (GPU)", "2 connections", "v4l2loopback 0.15.3"):
+            self.assertIn(want, text)
+        self.assertNotIn("older than", text)
+
+    def test_disconnected_and_old_module(self):
+        st = self.snapshot(state="waiting", connected_s=None, rtt_ms=None, last_error="Connection refused")
+        st["camera"].update(mode="placeholder", module_version=None)
+        text = ST.format_status(st)
+        self.assertIn("not connected, looking at tcp://127.0.0.1:7341 (last: Connection refused)", text)
+        self.assertNotIn("Mbps", text)
+        self.assertIn("older than 0.13", text)
+
+
+class StatusSocketTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="phonecam-status-"))
+        self.sock = str(self.tmp / "phonecam.sock")
+        self.procs: list[subprocess.Popen] = []
+        self.phones: list[FakePhoneProcess] = []
+
+    def tearDown(self):
+        for p in self.phones:
+            p.kill()
+        for p in self.procs:
+            if p.poll() is None:
+                p.kill()
+                p.wait(5)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def start_service(self, port: int) -> subprocess.Popen:
+        p = subprocess.Popen([sys.executable, "-m", "phonecam", "run", "--sink", "fake",
+                              "--connect", f"tcp://127.0.0.1:{port}", "--status-socket", self.sock],
+                             cwd=LINUX, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        self.procs.append(p)
+        return p
+
+    def wait_status(self, pred, timeout: float = 10.0) -> dict:
+        deadline = time.monotonic() + timeout
+        last = None
+        while time.monotonic() < deadline:
+            try:
+                last = ST.read_status(self.sock)
+                if not last.get("starting") and pred(last):
+                    return last
+            except (OSError, ValueError):
+                pass
+            time.sleep(0.2)
+        self.fail(f"status never matched; last: {last}")
+
+    def test_not_running(self):
+        res = phonecam("status", "--status-socket", self.sock)
+        self.assertEqual(res.returncode, 3)
+        self.assertIn("not running", res.stderr)
+
+    def test_end_to_end(self):
+        port = free_port()
+        svc = self.start_service(port)
+        st = self.wait_status(lambda s: s["camera"]["mode"] == "placeholder")
+        self.assertEqual(st["phone"]["state"], "waiting")
+        self.assertEqual(stat.S_IMODE(os.stat(self.sock).st_mode), 0o600)
+
+        # A second service must not start while one answers on the socket (it would fight for the camera).
+        second = phonecam("run", "--sink", "fake", "--connect", f"tcp://127.0.0.1:{port}",
+                          "--status-socket", self.sock)
+        self.assertEqual(second.returncode, 3, second.stderr)
+        self.assertIn("already running", second.stderr)
+
+        # Phone connects: rates settle near 30 fps, round trip measured by the laptop's own PINGs.
+        self.phones.append(FakePhoneProcess(port))
+        st = self.wait_status(lambda s: s["camera"]["mode"] == "live" and s["phone"]["rtt_ms"] is not None
+                              and (s["stream"]["fps_received"] or 0) > 25 and s["phone"]["connected_s"] > ST.RATE_WINDOW_S + 3,
+                              timeout=20)
+        self.assertEqual(st["phone"]["info"]["camera"], "rear")
+        self.assertAlmostEqual(st["stream"]["fps_received"], 30, delta=3)
+        self.assertAlmostEqual(st["stream"]["fps_decoded"], 30, delta=3)
+        self.assertAlmostEqual(st["camera"]["output_fps"], 30, delta=2)
+        self.assertGreater(st["stream"]["mbps"], 1)
+        self.assertLess(st["phone"]["rtt_ms"], 100)
+        res = phonecam("status", "--status-socket", self.sock)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("phone    connected", res.stdout)
+        self.assertIn("fps received", res.stdout)
+
+        # Camera flip (FORMAT) shows up in status.
+        self.phones[0].signal(signal.SIGUSR2)
+        self.wait_status(lambda s: s["phone"]["info"].get("camera") == "front")
+
+        # Phone gone: link waiting, round trip cleared, placeholder after the hold.
+        self.phones[0].kill()
+        st = self.wait_status(lambda s: s["camera"]["mode"] == "placeholder")
+        self.assertEqual(st["phone"]["state"], "waiting")
+        self.assertIsNone(st["phone"]["rtt_ms"])
+        self.assertIsNone(st["stream"]["mbps"])
+
+        # Clean stop removes the socket.
+        svc.send_signal(signal.SIGTERM)
+        self.assertEqual(svc.wait(10), 0, svc.stderr.read())
+        self.assertFalse(os.path.exists(self.sock))
+
+    def test_stale_socket_is_replaced(self):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.bind(self.sock)
+        s.close()  # a socket file nobody listens on: what a crashed service leaves behind
+        self.start_service(free_port())
+        self.wait_status(lambda st: st["camera"]["mode"] == "placeholder")
+
+
+if __name__ == "__main__":
+    unittest.main()

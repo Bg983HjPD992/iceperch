@@ -90,6 +90,8 @@ class InstallTest(unittest.TestCase):
         # Rerun (an update): succeeds, no conflict left, nothing duplicated.
         res = self.run_sh()
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("(unchanged)", res.stdout)
+        self.assertNotIn("+ sudo", res.stdout)  # an update with unchanged system files needs no sudo
         self.assertEqual(len(list((self.etc / "modprobe.d").glob("*disabled-by-phonecam"))), 1)
 
         # Uninstall: everything of ours gone, Iriun's file back exactly as it was.

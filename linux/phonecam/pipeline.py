@@ -204,6 +204,7 @@ class LiveBranch:
         now = time.monotonic()
         self.last_frame_at = now
         self.frames_out += 1
+        self.output.decoded_frames += 1
         if self.first_frame_at is None:
             self.first_frame_at = now
         return Gst.PadProbeReturn.OK
@@ -251,6 +252,7 @@ class OutputPipeline:
         self._base_time = 0
         self._tick_id = 0
         self.output_frames = 0
+        self.decoded_frames = 0  # all branches, ever (for rates)
         self.colorimetry = DEFAULT_COLORIMETRY
 
         if sink == "v4l2":
@@ -441,6 +443,7 @@ class OutputPipeline:
             "sink": self.sink_kind,
             "device": self.device,
             "output_frames": self.output_frames,
+            "decoded_frames": self.decoded_frames,
             "branches": [
                 {"index": b.index, "closed": b.closed, "frames_in": b.frames_in, "frames_out": b.frames_out}
                 for b in self.branches
