@@ -6,7 +6,7 @@ Status as of 2026-11-25. Steps 1–4 are built and tested; step 8 is started; th
 
 ```
 cd linux
-python3 -m unittest discover -s tests -t .                  # 17 tests, ~55 s; test_v4l2 needs a free loopback
+python3 -m unittest discover -s tests -t .                  # 19 tests, ~57 s; test_v4l2 needs a free loopback
 tools/fakephone                                             # phone side on 127.0.0.1:7341 (SIGUSR1 = 720p, SIGUSR2 = flip)
 python3 -m phonecam run --device /dev/video4 --stats 5      # until the loopback is relabelled "iPhone Camera"
 python3 -m http.server 8734 -d tools  # then open http://localhost:8734/camtest.html?label=Iriun%20Webcam
@@ -57,7 +57,7 @@ Rules implemented in `phonecam/pipeline.py`:
 - Receiver drops FRAMEs until the first keyframe after connect / FORMAT, and sends KEYFRAME_REQ after HELLO.
 
 Measured on this laptop (service process, % of one core): placeholder 8%, live 1080p30 on VA-API +
-vapostproc 17–21%, live on the software fallback 85% before the colour fix (conversion is now ~4 ms/frame instead of ~9–20). A branch is on screen 65–140 ms after the phone connects.
+vapostproc 14–21% (including the 709->601 conversion), live on the software fallback ~70%. A branch is on screen 65–140 ms after the phone connects.
 
 ## Steps
 
@@ -74,19 +74,21 @@ vapostproc 17–21%, live on the software fallback 85% before the colour fix (co
 
 ## Open items
 
-- **Colour: Chrome and Firefox disagree (2026-11-25).** Measured with known Y'CbCr patches through the full
-  chain (`camtest.html?report=1&patches=8`): Chrome shows the loopback as **BT.709** limited range whatever
-  the label (error 1, against 94 for BT.601); Firefox at 1920x1080 shows it as **BT.601** whatever the label
-  (error 6 against 101), on both v4l2loopback 0.12 (label 2:4:7:1) and 0.15.3 (label bt709, confirmed via
-  `VIDIOC_G_FMT`). No single set of values is exact in both. Current choice: BT.709 values (exact in Chrome;
-  in Firefox saturated colours lose ~10%, skin moves ~5 units). The service labels the device bt709 when
-  the module allows it (0.13+), else 2:4:7:1. `tests/test_colour.py` guards both decode paths.
-  Undecided: switch to BT.601 values if meetings run in Firefox. Native apps (Zoom) unmeasured.
+- **Colour: BT.601 values, favouring Firefox (2026-11-25).** Measured with known Y'CbCr patches through the
+  full chain (`camtest.html?report=1&patches=8`): browsers ignore the device label (tried 2:4:7:1 on
+  v4l2loopback 0.12 and bt709 on 0.15.3, confirmed via `VIDIOC_G_FMT`). Firefox displays the camera as
+  BT.601, Chrome as BT.709. Firefox is the user's meeting browser, so live video is converted to BT.601:
+  `vapostproc` does the 709->601 matrix on the GPU (~14% of a core, unchanged), the software fallback costs
+  ~70% for a 709 stream (~23% for a 601 one). Firefox after the change: every patch within 2 units of the
+  source (error 7, was 101). Chrome now shows saturated colours ~10% off. The phone keeps sending standard
+  BT.709 HD; no protocol change. `tests/test_colour.py` covers 709 and 601 streams on both decode paths.
+  Native apps (Zoom) unmeasured. Firefox reports frameRate 15 in track settings and presents 24-30 fps while
+  the device delivers 30: look into it.
 - **Second camera app (v4l2loopback 0.12 vs 0.15.3).** On 0.12, when a `gst v4l2src` reader closes, other
   readers' streams end (Chrome's track ended after a gst one-frame grab). 0.15.3 ships with Ubuntu's kernel
   (`/lib/modules/$(uname -r)/ubuntu/dkms/v4l2loopback/`) but is shadowed by the 0.12.7 `v4l2loopback-dkms`
   package in `updates/dkms/`. On 0.15.3, while one app streams, a second app (gst or ffmpeg) is refused with
-  EBUSY and the first is never disturbed, like a real USB webcam. All 17 tests pass on 0.15.3. Step 7 must
+  EBUSY and the first is never disturbed, like a real USB webcam. All tests pass on 0.15.3. Step 7 must
   make the 0.15.3 module the one that loads (check whether Iriun needs the dkms package).
 - The browser check used headless Chrome 158 with a throwaway profile (`--use-fake-ui-for-media-stream`,
   real device), because the Chrome extension was not connected. Headless Chrome *presented* only 21–26 fps
