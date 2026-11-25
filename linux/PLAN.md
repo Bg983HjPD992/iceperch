@@ -88,10 +88,12 @@ vapostproc 21%, live on the software fallback 85%. A branch is on screen 65–14
   real device), because the Chrome extension was not connected. Headless Chrome *presented* only 21–26 fps
   while fakephone was encoding (software rendering under CPU contention); the device delivered 30.0 fps
   throughout. Repeat once in a normal Chrome window.
-- **Browser re-check pending after the pool fix.** After a GStreamer reader was killed mid-`REQBUFS` while
-  being traced, headless Chrome stopped seeing the loopback reliably, with the pre-fix code too: one run
-  listed no "Iriun Webcam", others left getUserMedia pending. The v4l2src reader test passes 6/6. Redo the
-  browser check after the module reload for the "iPhone Camera" relabel, which resets the module's state.
+- **Browser check after the pool fix: passed (2026-11-25), normal Chrome window.** The module was reloaded
+  as "iPhone Camera" (`insmod ... 'card_label="iPhone Camera"'`; insmod needs the inner quotes). The service
+  found the device by label. Over 5 unplug/replug cycles plus a 720p switch, Chrome's track stayed live with
+  no mute or ended events, the longest frame gap was 100 ms, and Chrome measured 25.6–30.5 fps (dips while
+  fakephone encodes). Before the reload, headless Chrome had stopped seeing the loopback reliably,
+  probably because a GStreamer reader was killed mid-`REQBUFS` while being traced. The reload fixed that.
 - The loaded loopback is still Iriun's (`/dev/video4`, label "Iriun Webcam"). Relabelling needs the modprobe
   conf changed and the module reloaded (sudo, Iriun stopped). Until step 7, run with `--device /dev/video4`.
 - usbmux: write our own small client rather than depend on `pymobiledevice3` (not installed) or shell out to
