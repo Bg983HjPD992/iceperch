@@ -34,9 +34,14 @@ WIDTH, HEIGHT, FPS = 1920, 1080, 30
 # Colorimetry and chroma siting are pinned too, on every input as well as the output. Otherwise the
 # compositor adopts them from whichever input it sees, and the sink gets new caps when the phone comes
 # and goes. That is a runtime renegotiation, which the product rules forbid.
-# The colorimetry is whatever the device accepts. v4l2loopback 0.12 only offers 2:4:7:1 (its default
-# sRGB colorspace: limited range, BT.601 matrix), which is also what browsers assume for YUY2 webcams.
+# The *label* is whatever the device accepts: v4l2loopback 0.12 only offers 2:4:7:1 (its default sRGB
+# colorspace, nominally a BT.601 matrix).
+# The *values* are BT.709 regardless. Measured 2026-11-25 by writing known Y'CbCr patches to the loopback:
+# Chrome displays this 1080p YUY2 camera as BT.709 limited range (error 1 against 94 for BT.601), ignoring
+# the label. So live video is converted to BT.709 values (a no-op for the phone's normal HD stream) and
+# only relabelled to the device's colorimetry, never converted to it.
 DEFAULT_COLORIMETRY = "2:4:7:1"
+VALUES_COLORIMETRY = "bt709"
 OUT_CAPS_BASE = f"video/x-raw,format=YUY2,width={WIDTH},height={HEIGHT},framerate={FPS}/1,pixel-aspect-ratio=1/1"
 
 
@@ -142,17 +147,22 @@ class LiveBranch:
         queue.set_property("max-size-bytes", 0)
         queue.set_property("max-size-time", 0)
         if decoder == "vah264dec" and Gst.ElementFactory.find("vapostproc") is not None:
-            # GPU scale + NV12->YUY2 + download: ~2 ms/frame against ~20 ms in software at 1080p.
-            # Caveat (iHD, GStreamer 1.24): VPP does not convert the YCbCr matrix, so a BT.709 stream is
-            # labelled 2:4:7:1 (BT.601) unchanged. Exact only for BT.601 streams; see PLAN.md open items.
+            # GPU scale + NV12->YUY2 + download: ~2 ms/frame. (iHD's VPP does not convert YCbCr matrices,
+            # so this relies on the stream already being BT.709, as the phone's HD stream is.)
             convert = _make("vapostproc", "convert")
         else:
-            convert = _make("videoconvertscale", "convert")
+            convert = _make("videoconvertscale", "convert")  # ~4 ms/frame at 1080p for 709 -> 709
             convert.set_property("n-threads", 4)
+        values = _make("capsfilter", "values")  # what the pixels are: BT.709 (see VALUES_COLORIMETRY)
+        values.set_property("caps", Gst.Caps.from_string(branch_caps(VALUES_COLORIMETRY)))
+        relabel = _make("capssetter", "relabel")  # what the device calls them; pixels untouched
+        relabel.set_property("caps", Gst.Caps.from_string(f"video/x-raw,colorimetry={output.colorimetry}"))
+        relabel.set_property("join", True)
+        relabel.set_property("replace", False)
         caps = _make("capsfilter", "caps")
         caps.set_property("caps", Gst.Caps.from_string(branch_caps(output.colorimetry)))
 
-        chain = [self.appsrc, parse, self.decoder, queue, convert, caps]
+        chain = [self.appsrc, parse, self.decoder, queue, convert, values, relabel, caps]
         for el in chain:
             self.bin.add(el)
         for a, b in itertools.pairwise(chain):

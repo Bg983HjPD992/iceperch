@@ -1,0 +1,97 @@
+"""Colour: live video reaches the device as BT.709 Y'CbCr values, whatever the device's colorimetry label.
+
+Chrome displays the loopback as BT.709 limited range, regardless of the 2:4:7:1 (BT.601) label
+v4l2loopback 0.12 insists on (measured 2026-11-25, see pipeline.VALUES_COLORIMETRY). So a BT.709 stream
+must pass through without a matrix conversion, on both decode paths.
+"""
+
+from __future__ import annotations
+
+import faulthandler
+import threading
+import time
+import unittest
+
+import gi
+
+gi.require_version("Gst", "1.0")
+from gi.repository import Gst  # noqa: E402
+
+from phonecam import pipeline as PL
+from phonecam.pipeline import OutputPipeline
+
+from .support import LoopThread
+
+RED_709 = (63, 102, 240)   # R'G'B' 255,0,0 in BT.709 limited range
+RED_601 = (81, 90, 240)    # the same red converted to BT.601: what a matrix conversion would produce
+TOLERANCE = 3
+
+
+def encode_solid_red(frames: int = 20) -> list[tuple[bytes, bool]]:
+    """H.264 access units of a solid BT.709-encoded red 1080p picture, the way the phone tags HD video."""
+    p = Gst.parse_launch(
+        f"videotestsrc num-buffers={frames} pattern=solid-color foreground-color=0xffff0000 "
+        "! video/x-raw,format=I420,width=1920,height=1080,framerate=30/1,colorimetry=bt709 "
+        "! x264enc tune=zerolatency speed-preset=ultrafast bframes=0 key-int-max=30 "
+        "! h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au "
+        "! appsink name=out sync=false")
+    out = p.get_by_name("out")
+    p.set_state(Gst.State.PLAYING)
+    aus = []
+    while True:
+        sample = out.emit("try-pull-sample", 5 * Gst.SECOND)
+        if sample is None:
+            break
+        buf = sample.get_buffer()
+        aus.append((buf.extract_dup(0, buf.get_size()), not buf.has_flags(Gst.BufferFlags.DELTA_UNIT)))
+    p.set_state(Gst.State.NULL)
+    return aus
+
+
+class ColourTest(unittest.TestCase):
+    def check_decoder(self, decoder: str) -> None:
+        if decoder not in PL.available_decoders():
+            self.skipTest(f"{decoder} not available")
+        faulthandler.dump_traceback_later(60, exit=True)
+        centre: list[tuple[int, int, int]] = []
+        lock = threading.Lock()
+
+        def on_frame(sample: Gst.Sample) -> None:
+            buf = sample.get_buffer()
+            off = (540 * 1920 + 960) * 2  # YUY2: Y0 Cb Y1 Cr at an even pixel in the middle
+            y, cb, _, cr = buf.extract_dup(off, 4)
+            with lock:
+                centre.append((y, cb, cr))
+
+        out = OutputPipeline(sink="app", decoder=decoder, on_frame=on_frame)
+        loop = LoopThread()
+        try:
+            out.start()
+            aus = encode_solid_red()
+            self.assertTrue(aus and aus[0][1], "encoder did not start with a keyframe")
+            branch = out.open_branch({"camera": "colour-test"})
+            for au, key in aus:
+                branch.push(au, key)
+                time.sleep(1 / 30)
+            time.sleep(0.3)
+            with lock:
+                live = [c for c in centre if c[2] > 200]  # Cr high = red, not the grey placeholder
+            self.assertTrue(live, f"no red frames reached the output ({decoder})")
+            got = live[-1]
+            self.assertTrue(all(abs(a - b) <= TOLERANCE for a, b in zip(got, RED_709)),
+                            f"{decoder}: device gets Y'CbCr {got}; want BT.709 {RED_709} "
+                            f"(BT.601-converted would be {RED_601})")
+        finally:
+            out.stop()
+            loop.stop()
+            faulthandler.cancel_dump_traceback_later()
+
+    def test_va_path_keeps_bt709_values(self):
+        self.check_decoder("vah264dec")
+
+    def test_software_path_keeps_bt709_values(self):
+        self.check_decoder("avdec_h264")
+
+
+if __name__ == "__main__":
+    unittest.main()
