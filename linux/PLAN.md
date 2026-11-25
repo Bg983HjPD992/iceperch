@@ -6,7 +6,7 @@ Status as of 2026-11-25. Steps 1–4 are built and tested; step 8 is started; th
 
 ```
 cd linux
-python3 -m unittest discover -s tests -t .                  # 19 tests, ~57 s; test_v4l2 needs a free loopback
+python3 -m unittest discover -s tests -t .                  # 20 tests, ~58 s; test_v4l2 needs a free loopback
 tools/fakephone                                             # phone side on 127.0.0.1:7341 (SIGUSR1 = 720p, SIGUSR2 = flip)
 python3 -m phonecam run --device /dev/video4 --stats 5      # until the loopback is relabelled "iPhone Camera"
 python3 -m http.server 8734 -d tools  # then open http://localhost:8734/camtest.html?label=Iriun%20Webcam
@@ -54,6 +54,13 @@ Rules implemented in `phonecam/pipeline.py`:
   ran dry depending on timing and device state, and the pipeline deadlocked: the live branch decoded 0 frames
   and stop() hung (failed 4 of 5 runs once it started). `io-mode=rw` also avoids the pool, but v4l2loopback
   0.12 then never offers capture to readers.
+- Running time *is* CLOCK_MONOTONIC: the pipeline uses the monotonic system clock with base time pinned to
+  0 (compositor `start-time-selection=first`). v4l2loopback 0.13+ passes the writer's frame timestamps to
+  readers, and with the usual base time they counted from service start. Firefox then played ~15 s and
+  froze for good (track still "live", no event) when the service had been up ~15 min; Chrome ignores the
+  timestamps. Rewriting timestamps in a probe at the sink is unsafe: the placeholder's frame is shared
+  upstream, and restamping it in place stopped the output after 3 frames. `tests/test_v4l2.py` checks the
+  raw device timestamps with ffmpeg `-ts default` (GStreamer's v4l2src would hide them).
 - Receiver drops FRAMEs until the first keyframe after connect / FORMAT, and sends KEYFRAME_REQ after HELLO.
 
 Measured on this laptop (service process, % of one core): placeholder 8%, live 1080p30 on VA-API +
@@ -82,8 +89,13 @@ vapostproc 14–21% (including the 709->601 conversion), live on the software fa
   ~70% for a 709 stream (~23% for a 601 one). Firefox after the change: every patch within 2 units of the
   source (error 7, was 101). Chrome now shows saturated colours ~10% off. The phone keeps sending standard
   BT.709 HD; no protocol change. `tests/test_colour.py` covers 709 and 601 streams on both decode paths.
-  Native apps (Zoom) unmeasured. Firefox reports frameRate 15 in track settings and presents 24-30 fps while
-  the device delivers 30: look into it.
+  Native apps (Zoom) unmeasured.
+- **Firefox frame rate (2026-11-25).** The device advertises only 1920x1080 @ 30/1 (ENUM_FRAMEINTERVALS) and
+  Firefox's settings say 30 on 0.15.3; the "frameRate 15" seen once was on 0.12. After the timestamp fix:
+  5 min in Firefox, no stall, longest gap 115 ms. Firefox's CaptureThread wakes 59-60/s (2 per frame), so
+  capture is a steady 30 fps; the preview *presents* 21-30 (avg 27.9) under heavy load (fakephone 1.5
+  cores, other apps). A call encodes captured frames, not the preview. Recheck on an idle machine with the
+  real phone.
 - **Second camera app (v4l2loopback 0.12 vs 0.15.3).** On 0.12, when a `gst v4l2src` reader closes, other
   readers' streams end (Chrome's track ended after a gst one-frame grab). 0.15.3 ships with Ubuntu's kernel
   (`/lib/modules/$(uname -r)/ubuntu/dkms/v4l2loopback/`) but is shadowed by the 0.12.7 `v4l2loopback-dkms`

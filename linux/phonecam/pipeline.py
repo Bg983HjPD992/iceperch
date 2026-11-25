@@ -268,7 +268,7 @@ class OutputPipeline:
 
         self.pipeline = Gst.parse_launch(
             # Output: compositor clocked by the pipeline (force-live), fixed caps, small leaky queue.
-            f"compositor name=mix force-live=true ignore-inactive-pads=true background=black latency=0 "
+            f"compositor name=mix force-live=true ignore-inactive-pads=true background=black latency=0 start-time-selection=first "
             f"! capsfilter name=outcaps caps=\"{out_caps()}\" "
             f"! queue name=outq max-size-buffers=2 max-size-bytes=0 max-size-time=0 leaky=downstream "
             f"! {sink_desc} "
@@ -316,6 +316,7 @@ class OutputPipeline:
                 raise RuntimeError(f"{self.device}: {e}") from None
             self.pipeline.get_by_name("outcaps").set_property("caps", Gst.Caps.from_string(out_caps(self.colorimetry)))
             self.pipeline.get_by_name("phcaps").set_property("caps", Gst.Caps.from_string(branch_caps(self.colorimetry)))
+        self._pin_timeline_to_monotonic_clock()
         ret = self.pipeline.set_state(Gst.State.PLAYING)
         if ret == Gst.StateChangeReturn.FAILURE:
             raise RuntimeError(f"output pipeline failed to start ({self.sink_kind} {self.device or ''})")
@@ -331,6 +332,24 @@ class OutputPipeline:
             self._retire(b, "shutdown")
         self.pipeline.set_state(Gst.State.NULL)
         self.pipeline.get_bus().remove_signal_watch()
+
+    def _pin_timeline_to_monotonic_clock(self) -> None:
+        """Make running time equal CLOCK_MONOTONIC, so every frame's timestamp is a real webcam's.
+
+        v4l2loopback 0.13+ hands the writer's timestamps to readers. With GStreamer's usual base time,
+        running time counts from service start, which is not a clock readers know: Firefox showed ~15 s of
+        video, then silently dropped every frame once the camera had been up for a while (Chrome ignores
+        the timestamps). The pipeline clock is the monotonic system clock, so with base time 0 running
+        time *is* CLOCK_MONOTONIC. (Rewriting timestamps at the sink instead is unsafe: frames there are
+        shared upstream, and restamping the placeholder's frame in place stopped the output.)
+        The compositor starts from its first input (start-time-selection=first), not from running time 0.
+        """
+        clock = Gst.SystemClock.obtain()
+        if clock.get_property("clock-type") != Gst.ClockType.MONOTONIC:
+            raise RuntimeError("GStreamer system clock is not CLOCK_MONOTONIC")
+        self.pipeline.use_clock(clock)
+        self.pipeline.set_start_time(Gst.CLOCK_TIME_NONE)  # never re-derive base time on state changes
+        self.pipeline.set_base_time(0)
 
     def running_time(self) -> int | None:
         if self._clock is None:

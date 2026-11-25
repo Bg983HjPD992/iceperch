@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import faulthandler
 import os
+import re
+import shutil
+import subprocess
 import threading
 import time
 import unittest
@@ -105,6 +108,40 @@ class V4l2DeviceTest(unittest.TestCase):
         fps = (len(steady) - 1) / (steady[-1].t - steady[0].t)
         self.assertAlmostEqual(fps, 30, delta=1.5, msg=f"reader got {fps:.1f} fps")
         self.assertLess(self.rec.max_gap(frames[0].t + 0.5), 0.2)
+
+
+@unittest.skipUnless(DEVICE and os.access(DEVICE, os.R_OK | os.W_OK), "no writable v4l2loopback device")
+@unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg not installed")
+class V4l2TimestampTest(unittest.TestCase):
+    """Readers get CLOCK_MONOTONIC frame timestamps, like a real webcam's.
+
+    v4l2loopback 0.13+ passes the writer's timestamps through. Pipeline running time (seconds since the
+    service started) made Firefox drop every frame once the camera had been up for a while. ffmpeg with
+    `-ts default` reports the raw device timestamp; GStreamer's v4l2src would hide it.
+    """
+
+    def test_timestamps_are_monotonic_clock(self):
+        faulthandler.dump_traceback_later(60, exit=True)
+        loop = LoopThread()
+        out = OutputPipeline(sink="v4l2", device=DEVICE)
+        try:
+            out.start()
+            time.sleep(1.5)  # running time is now ~1.5 s; CLOCK_MONOTONIC is the machine's uptime
+            before = time.monotonic()
+            res = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-ts", "default", "-f", "v4l2",
+                                  "-i", DEVICE, "-frames:v", "3", "-f", "null", "-"],
+                                 capture_output=True, text=True, timeout=20)
+            after = time.monotonic()
+            m = re.search(r"start: ([0-9.]+)", res.stderr)
+            self.assertIsNotNone(m, f"ffmpeg read no frames: {res.stderr[-400:]}")
+            start = float(m.group(1))
+            self.assertTrue(before - 1.0 <= start <= after,
+                            f"device timestamp {start:.3f} s is not CLOCK_MONOTONIC "
+                            f"({before:.3f}..{after:.3f}); a reader would see stale frames")
+        finally:
+            out.stop()
+            loop.stop()
+            faulthandler.cancel_dump_traceback_later()
 
 
 if __name__ == "__main__":
