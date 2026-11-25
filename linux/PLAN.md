@@ -57,7 +57,7 @@ Rules implemented in `phonecam/pipeline.py`:
 - Receiver drops FRAMEs until the first keyframe after connect / FORMAT, and sends KEYFRAME_REQ after HELLO.
 
 Measured on this laptop (service process, % of one core): placeholder 8%, live 1080p30 on VA-API +
-vapostproc 21%, live on the software fallback 85%. A branch is on screen 65–140 ms after the phone connects.
+vapostproc 17–21%, live on the software fallback 85% before the colour fix (conversion is now ~4 ms/frame instead of ~9–20). A branch is on screen 65–140 ms after the phone connects.
 
 ## Steps
 
@@ -70,16 +70,18 @@ vapostproc 21%, live on the software fallback 85%. A branch is on screen 65–14
 | 5 | usbmuxd: native client for `/var/run/usbmuxd` (Listen for attach/detach, Connect to 7341). No new deps; `iproxy` stays a dev fallback via `--connect tcp://127.0.0.1:7341` | fake usbmuxd socket in tests | todo |
 | 6 | Status: JSON over `$XDG_RUNTIME_DIR/phonecam.sock`; `phonecam status` prints link, bitrate, fps, RTT, drops, decoder, mode | unit + fakephone | todo |
 | 7 | Install: `/etc/modprobe.d/phonecam.conf`, detect and report Iriun's conf (never delete it), `modules-load.d`, systemd user unit, `install.sh` | shellcheck + dry-run | todo |
-| 8 | Hardening: `vapostproc` on the GPU (done), colour matrix (see open items), lag measurement, cold-boot test | manual + browser | started |
+| 8 | Hardening: `vapostproc` on the GPU (done), colour (done, see open items), lag measurement, cold-boot test | manual + browser | started |
 
 ## Open items
 
-- **Colour matrix (decision needed).** Browsers read YUY2 webcams as BT.601, and the loopback only offers
-  BT.601. HD H.264 is normally tagged BT.709. `vapostproc` on iHD does *not* convert the matrix (measured:
-  its output is byte-identical to the 709 data, even through RGBA), and a correct software conversion costs
-  ~20 ms/frame. Proposal: PROTOCOL.md requires BT.601 limited range (VUI-tagged), produced by VideoToolbox
-  on the phone at no cost. Linux then only repacks and scales on the GPU, which is correct. Until then, VA
-  output is slightly off in colour for 709 streams (fakephone is 709); the software fallback is exact.
+- **Colour: resolved 2026-11-25, no protocol change.** Writing known Y'CbCr patches straight to the loopback
+  showed that Chrome displays it as **BT.709** limited range (error 1, against 94 for BT.601), ignoring the
+  2:4:7:1 (BT.601) label that v4l2loopback 0.12 insists on. So live video stays BT.709 values and is only
+  relabelled (`capssetter`), never converted. The phone keeps sending standard BT.709 HD. Verified through
+  the full chain (H.264 patches → service on the software decoder → Chrome): all patches within 1 unit of
+  the source colours; the old 709→601 conversion would have been off by up to 39. `tests/test_colour.py`
+  guards both decode paths. Firefox and native apps (Zoom) are unmeasured: repeat the check with
+  `camtest.html?report=1&patches=8` there before v1.
 - **GStreamer readers kill other readers (v4l2loopback 0.12).** When a `gst v4l2src` reader closes, other
   readers' streams end. Reproduced: Chrome's track ended when a gst one-frame grab finished; ffmpeg grabs
   and plain open/close did not. Affects GStreamer camera apps (Cheese, GNOME Snapshot) running beside a
