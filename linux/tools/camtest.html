@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>phonecam browser camera test</title>
+<style>
+  :root { color-scheme: light dark; font: 14px/1.4 system-ui, sans-serif; }
+  body { margin: 0; padding: 16px; display: grid; gap: 12px; grid-template-columns: minmax(0, 3fr) minmax(260px, 1fr); }
+  video { width: 100%; background: #000; aspect-ratio: 16 / 9; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0; }
+  dt { opacity: .7; } dd { margin: 0; font-variant-numeric: tabular-nums; }
+  .bad { color: #c62828; font-weight: 600; } .ok { color: #2e7d32; font-weight: 600; }
+  #log { grid-column: 1 / -1; font: 12px ui-monospace, monospace; white-space: pre-wrap; max-height: 30vh; overflow: auto; }
+  header { grid-column: 1 / -1; display: flex; gap: 8px; align-items: center; }
+</style>
+</head>
+<body>
+<header>
+  <strong>phonecam camera test</strong>
+  <select id="devices" aria-label="Camera"></select>
+  <button id="open">Open</button>
+</header>
+<video id="v" autoplay playsinline muted></video>
+<dl>
+  <dt>Device</dt><dd id="label">–</dd>
+  <dt>Track</dt><dd id="state">–</dd>
+  <dt>Settings</dt><dd id="settings">–</dd>
+  <dt>Measured fps</dt><dd id="fps">–</dd>
+  <dt>Frames</dt><dd id="frames">0</dd>
+  <dt>Longest gap</dt><dd id="gap">–</dd>
+  <dt>Lost device</dt><dd id="lost" class="ok">no</dd>
+</dl>
+<div id="log"></div>
+<script>
+// Opens the camera whose label matches ?label= (default "iPhone Camera"), keeps it open, and records
+// anything that would mean a video app "lost" the device. State is on window.camtest for scripted checks.
+const want = new URLSearchParams(location.search).get('label') || 'iPhone Camera';
+const $ = id => document.getElementById(id);
+const camtest = window.camtest = {
+  label: null, state: 'idle', settings: null, frames: 0, fps: 0, maxGapMs: 0,
+  events: [], lost: false, error: null,
+};
+const log = msg => {
+  const line = `${new Date().toISOString().slice(11, 23)} ${msg}`;
+  camtest.events.push(line);
+  $('log').textContent = line + '\n' + $('log').textContent;
+};
+
+async function listDevices() {
+  const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+  $('devices').replaceChildren(...devs.map(d => new Option(d.label || d.deviceId.slice(0, 8), d.deviceId)));
+  const match = devs.find(d => d.label.includes(want));
+  if (match) $('devices').value = match.deviceId;
+  return { devs, match };
+}
+
+async function open(deviceId) {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { deviceId: deviceId ? { exact: deviceId } : undefined,
+               width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
+    });
+    const track = stream.getVideoTracks()[0];
+    camtest.label = track.label; $('label').textContent = track.label;
+    camtest.settings = track.getSettings();
+    $('settings').textContent = `${camtest.settings.width}×${camtest.settings.height} @ ${camtest.settings.frameRate}`;
+    const setState = s => { camtest.state = s; $('state').textContent = s; };
+    setState(track.readyState);
+    log(`opened "${track.label}" ${JSON.stringify(camtest.settings)}`);
+    track.onmute = () => { setState('muted'); log('track muted'); };
+    track.onunmute = () => { setState('live'); log('track unmuted'); };
+    track.onended = () => {
+      setState('ended'); camtest.lost = true;
+      $('lost').textContent = 'YES (track ended)'; $('lost').className = 'bad'; log('TRACK ENDED: device lost');
+    };
+    $('v').srcObject = stream;
+    let last = null, windowStart = performance.now(), windowFrames = 0;
+    const onFrame = (now) => {
+      camtest.frames++; windowFrames++;
+      if (last !== null && camtest.frames > 30) camtest.maxGapMs = Math.max(camtest.maxGapMs, now - last);
+      last = now;
+      if (now - windowStart >= 1000) {
+        camtest.fps = windowFrames * 1000 / (now - windowStart);
+        windowStart = now; windowFrames = 0;
+        $('fps').textContent = camtest.fps.toFixed(1);
+        $('frames').textContent = camtest.frames;
+        $('gap').textContent = `${camtest.maxGapMs.toFixed(0)} ms`;
+      }
+      $('v').requestVideoFrameCallback(onFrame);
+    };
+    $('v').requestVideoFrameCallback(onFrame);
+  } catch (e) {
+    camtest.error = `${e.name}: ${e.message}`; log(`getUserMedia failed: ${camtest.error}`);
+  }
+}
+
+// ?report=1: POST window.camtest to /report every second, for headless runs (served by a test harness).
+if (new URLSearchParams(location.search).get('report')) {
+  setInterval(() => fetch('/report', { method: 'POST', body: JSON.stringify(camtest) }).catch(() => {}), 1000);
+}
+
+navigator.mediaDevices.addEventListener('devicechange', async () => {
+  const { devs } = await listDevices();
+  log(`devicechange: ${devs.map(d => d.label).join(', ')}`);
+});
+$('open').onclick = () => open($('devices').value);
+(async () => {
+  // Labels are only visible after a permission grant, so ask once, then pick the wanted device.
+  try { (await navigator.mediaDevices.getUserMedia({ video: true })).getTracks().forEach(t => t.stop()); }
+  catch (e) { camtest.error = `${e.name}: ${e.message}`; log(`permission: ${camtest.error}`); return; }
+  const { match } = await listDevices();
+  if (match) open(match.deviceId); else log(`no camera labelled "${want}"; pick one and press Open`);
+})();
+</script>
+</body>
+</html>
