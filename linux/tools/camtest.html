@@ -95,9 +95,27 @@ async function open(deviceId) {
   }
 }
 
+// ?patches=N: sample the centre of N equal vertical stripes of the current frame as displayed (RGB), for
+// colour checks against a known test frame. The values are in camtest.patches.
+const patchCount = Number(new URLSearchParams(location.search).get('patches')) || 0;
+const sampleCanvas = document.createElement('canvas');
+function samplePatches() {
+  const v = $('v');
+  if (!patchCount || !v.videoWidth) return;
+  sampleCanvas.width = v.videoWidth; sampleCanvas.height = v.videoHeight;
+  const ctx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(v, 0, 0);
+  camtest.patches = Array.from({ length: patchCount }, (_, i) => {
+    const x = Math.floor((i + 0.5) * v.videoWidth / patchCount) - 4, y = Math.floor(v.videoHeight / 2) - 4;
+    const d = ctx.getImageData(x, y, 8, 8).data;  // average an 8x8 block
+    const avg = [0, 1, 2].map(c => { let s = 0; for (let p = c; p < d.length; p += 4) s += d[p]; return Math.round(s / 64); });
+    return avg;
+  });
+}
+
 // ?report=1: POST window.camtest to /report every second, for headless runs (served by a test harness).
 if (new URLSearchParams(location.search).get('report')) {
-  setInterval(() => fetch('/report', { method: 'POST', body: JSON.stringify(camtest) }).catch(() => {}), 1000);
+  setInterval(() => { samplePatches(); fetch('/report', { method: 'POST', body: JSON.stringify(camtest) }).catch(() => {}); }, 1000);
 }
 
 navigator.mediaDevices.addEventListener('devicechange', async () => {
