@@ -269,6 +269,14 @@ class OutputPipeline:
         )
         self.mix = self.pipeline.get_by_name("mix")
         self.mix.get_static_pad("sink_0").set_property("zorder", 0)
+        # Never let anything upstream allocate from the sink's buffer pool. v4l2sink offers the loopback's
+        # own mmap buffers, and v4l2loopback has only max_buffers (default 2) of them. When the compositor
+        # drew its frames from that pool, it ran dry depending on timing and device state: the pipeline
+        # deadlocked (live branch decoded 0 frames, stop() hung). Answering the allocation query here
+        # with no pool makes the compositor use its own memory; v4l2sink copies each frame in (~4 MB).
+        # (io-mode=rw would avoid the pool too, but then v4l2loopback 0.12 never offers capture to readers.)
+        self.pipeline.get_by_name("outcaps").get_static_pad("src").add_probe(
+            Gst.PadProbeType.QUERY_DOWNSTREAM, _no_downstream_pool)
         self.sink = self.pipeline.get_by_name("sink")
         self.sink.get_static_pad("sink").add_probe(Gst.PadProbeType.BUFFER, self._count_output)
         if sink == "app" and on_frame is not None:
@@ -453,6 +461,13 @@ def _in_retired_branch(obj: Gst.Object | None) -> bool:
             return True
         obj = parent
     return False
+
+
+def _no_downstream_pool(pad: Gst.Pad, info: Gst.PadProbeInfo) -> Gst.PadProbeReturn:
+    query = info.get_query()
+    if query is not None and query.type == Gst.QueryType.ALLOCATION:
+        return Gst.PadProbeReturn.HANDLED  # answered: "no pool, no metas" -> upstream allocates its own
+    return Gst.PadProbeReturn.OK
 
 
 def _make(factory: str, name: str) -> Gst.Element:

@@ -49,6 +49,11 @@ Rules implemented in `phonecam/pipeline.py`:
   compositor renegotiated the sink caps every time the phone came or went.
 - With v4l2sink, the device is opened (READY) and caps-queried on the main thread before PLAYING. v4l2sink's
   lazy format probing is not thread-safe, and startup negotiation segfaulted every time without this.
+- Nothing upstream may allocate from v4l2sink's pool: a probe answers the ALLOCATION query with no pool.
+  v4l2loopback has only `max_buffers` (2) mmap buffers. When the compositor drew frames from them, the pool
+  ran dry depending on timing and device state, and the pipeline deadlocked: the live branch decoded 0 frames
+  and stop() hung (failed 4 of 5 runs once it started). `io-mode=rw` also avoids the pool, but v4l2loopback
+  0.12 then never offers capture to readers.
 - Receiver drops FRAMEs until the first keyframe after connect / FORMAT, and sends KEYFRAME_REQ after HELLO.
 
 Measured on this laptop (service process, % of one core): placeholder 8%, live 1080p30 on VA-API +
@@ -83,6 +88,10 @@ vapostproc 21%, live on the software fallback 85%. A branch is on screen 65–14
   real device), because the Chrome extension was not connected. Headless Chrome *presented* only 21–26 fps
   while fakephone was encoding (software rendering under CPU contention); the device delivered 30.0 fps
   throughout. Repeat once in a normal Chrome window.
+- **Browser re-check pending after the pool fix.** After a GStreamer reader was killed mid-`REQBUFS` while
+  being traced, headless Chrome stopped seeing the loopback reliably, with the pre-fix code too: one run
+  listed no "Iriun Webcam", others left getUserMedia pending. The v4l2src reader test passes 6/6. Redo the
+  browser check after the module reload for the "iPhone Camera" relabel, which resets the module's state.
 - The loaded loopback is still Iriun's (`/dev/video4`, label "Iriun Webcam"). Relabelling needs the modprobe
   conf changed and the module reloaded (sudo, Iriun stopped). Until step 7, run with `--device /dev/video4`.
 - usbmux: write our own small client rather than depend on `pymobiledevice3` (not installed) or shell out to

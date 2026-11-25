@@ -7,6 +7,7 @@ Needs a writable v4l2loopback device nobody else is using. Picks $PHONECAM_TEST_
 
 from __future__ import annotations
 
+import faulthandler
 import os
 import threading
 import time
@@ -40,6 +41,7 @@ DEVICE = pick_device()
 @unittest.skipUnless(DEVICE and os.access(DEVICE, os.R_OK | os.W_OK), "no writable v4l2loopback device")
 class V4l2DeviceTest(unittest.TestCase):
     def setUp(self):
+        faulthandler.dump_traceback_later(60, exit=True)  # a hang dumps every thread's stack and fails
         self.loop = LoopThread()
         self.out = OutputPipeline(sink="v4l2", device=DEVICE,
                                   on_fatal=lambda m: self.reader_errors.append(f"service fatal: {m}"))
@@ -73,6 +75,7 @@ class V4l2DeviceTest(unittest.TestCase):
             p.kill()
         self.out.stop()
         self.loop.stop()
+        faulthandler.cancel_dump_traceback_later()
 
     def test_reader_never_loses_the_device(self):
         time.sleep(1.5)
