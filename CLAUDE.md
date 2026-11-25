@@ -1,0 +1,60 @@
+# phonecam
+
+Turns an iPhone 14 Pro into a simple, fire-and-forget webcam for an Ubuntu laptop (Dell Latitude 7420,
+Intel Iris Xe). Two parts: an iOS app (`ios/`) that captures, encodes and serves H.264, and a Linux
+user service (`linux/`) that receives it and feeds a v4l2loopback virtual camera.
+
+- Full design: `SPEC.md` (exported from the scope doc). Read it before changing behaviour.
+- Wire contract: `PROTOCOL.md`. Both sides must match it; change it only with both sides in the same commit.
+
+## Product rules (don't break these)
+
+- No settings. The only control in the app is tap-to-flip front/rear. The Linux side has no UI beyond `phonecam status`.
+- The virtual camera "iPhone Camera" always exists and always produces frames (placeholder when no phone).
+  Video apps must never lose the device.
+- Output to v4l2loopback is fixed: 1920×1080, 30 fps, YUYV. Never renegotiate the sink format at runtime.
+- v1 is USB only (usbmuxd). Wi-Fi, audio and multi-client are out of scope.
+
+## Repo layout
+
+```
+SPEC.md  PROTOCOL.md  CLAUDE.md
+linux/
+  phonecam/        Python package: service, receiver, pipeline, status socket
+  tools/fakephone  test sender implementing the phone side of PROTOCOL.md
+  install/         modprobe config, systemd user unit, install.sh
+  tests/
+ios/               Xcode project (built on the Mac only)
+```
+
+## Linux side
+
+- Ubuntu 24.04, Python 3.12, GStreamer 1.x via PyGObject (`gi.repository.Gst`).
+- Decode: `vah264dec` (VA-API) with fallback to `avdec_h264`.
+- The sink must stay open across phone connects/disconnects: build ONE long-lived pipeline that
+  switches between a placeholder source and the live decode branch (e.g. `input-selector` or
+  `compositor`), rather than tearing down `v4l2sink`. This is the main technical risk; prototype it first.
+- On disconnect: hold the last live frame 2 s, then placeholder; reconnect with backoff.
+- Runs as a systemd **user** service. `phonecam status` talks to it over a Unix socket.
+- v4l2loopback: `options v4l2loopback exclusive_caps=1 card_label="iPhone Camera" devices=1`.
+  `exclusive_caps=1` is required for Chrome; it also means browsers only see the device while a
+  producer is writing, which is why the placeholder must run from service start.
+- Machine notes: Iriun Webcam is currently installed and ships its own
+  `/etc/modprobe.d/iriunwebcam-options.conf` (card_label "Iriun Webcam"). `install.sh` must detect
+  and report that conflict, not silently delete it. Secure Boot lockdown is off, so DKMS modules load unsigned.
+- Develop and test without the phone using `linux/tools/fakephone` + `--connect tcp://127.0.0.1:7341`.
+
+## iOS side (Mac only)
+
+- Xcode 27 on Apple silicon; free Apple ID signing for now (app expires after 7 days; reinstall).
+- AVFoundation: physical wide-angle cameras only (never the virtual multi-lens device), stabilization off,
+  face-driven AE/AF, automatic video HDR, 24–30 fps, portrait = 4K capture + centre 16:9 crop.
+- VideoToolbox H.264, real-time, low-latency rate control, no frame reordering. Convert AVCC → Annex B
+  and prepend SPS/PPS to every IDR (see PROTOCOL.md).
+- Foreground only (iOS stops the camera in background): disable idle timer, dim screen after 10 s.
+
+## Working rules
+
+- Small commits, one milestone step at a time; update SPEC.md decisions if behaviour changes.
+- Every Linux feature gets a test that runs against fakephone. No feature is done until it has been
+  checked in a real browser camera test page.

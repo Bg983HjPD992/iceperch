@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+# Xcode (ios/)
+ios/**/xcuserdata/
+ios/**/DerivedData/
+*.xcuserstate
+.DS_Store
