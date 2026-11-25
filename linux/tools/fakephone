@@ -1,0 +1,358 @@
+#!/usr/bin/env python3
+"""fakephone: the phone side of PROTOCOL.md, on Linux, for testing the service without an iPhone.
+
+videotestsrc → timeoverlay → x264enc (zerolatency, no B-frames) → h264parse (SPS/PPS before every IDR)
+→ appsink → framer → TCP server on 127.0.0.1:7341 (one client at a time).
+
+Simulations:
+  --drop-after S     close each client connection S seconds after it starts (cable pulled)
+  --stall-after S    stop sending FRAMEs S seconds into each connection but keep the socket and PINGs (link stall)
+  --exit-after S     exit the whole process after S seconds
+  SIGUSR1            toggle "hot" mode: 1920x1080 <-> 1280x720 (FORMAT + IDR, like the phone's heat step-down)
+  SIGUSR2            flip camera rear <-> front (different picture, FORMAT + IDR)
+"""
+
+from __future__ import annotations
+
+import argparse
+import collections
+import logging
+import os
+import signal
+import socket
+import sys
+import threading
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
+
+import gi  # noqa: E402
+
+gi.require_version("Gst", "1.0")
+gi.require_version("GstVideo", "1.0")
+from gi.repository import GLib, Gst, GstVideo  # noqa: E402
+
+from phonecam import protocol as P  # noqa: E402
+
+log = logging.getLogger("fakephone")
+
+PATTERNS = {"rear": "smpte", "front": "colors"}  # both cheap to generate at 1080p
+
+
+class Client:
+    """One connected laptop: a send queue with the phone's drop rule, a sender and a reader thread."""
+
+    def __init__(self, phone: "FakePhone", sock: socket.socket, addr) -> None:
+        self.phone = phone
+        self.sock = sock
+        self.addr = addr
+        self.started = time.monotonic()
+        self.cond = threading.Condition()
+        self.queue: collections.deque[tuple[bytes, bool]] = collections.deque()  # (wire bytes, droppable)
+        self.closed = False
+        self.dropping = False  # dropping non-IDR frames until the next IDR (congestion rule)
+        self.frames_sent = 0
+        self.frames_dropped = 0
+        self.rtt_us: int | None = None
+
+    def start(self) -> None:
+        sock_opts(self.sock)
+        self.send_control(P.pack_json(P.MsgType.HELLO, self.phone.format_info()))
+        threading.Thread(target=self._sender, daemon=True, name="fp-send").start()
+        threading.Thread(target=self._reader, daemon=True, name="fp-read").start()
+
+    # -- queueing ---------------------------------------------------------
+    def send_control(self, data: bytes) -> None:
+        with self.cond:
+            self.queue.append((data, False))
+            self.cond.notify()
+
+    def send_frame(self, data: bytes, keyframe: bool) -> None:
+        with self.cond:
+            if self.closed:
+                return
+            frames_queued = sum(1 for _, droppable in self.queue if droppable)
+            # PROTOCOL.md: send queue above ~0.5 s of video -> drop non-IDR until drained, then send an IDR.
+            if frames_queued > self.phone.fps // 2 and not self.dropping:
+                self.dropping = True
+                before = len(self.queue)
+                self.queue = collections.deque(q for q in self.queue if not q[1])
+                self.frames_dropped += before - len(self.queue)
+                self.phone.request_keyframe()
+                log.info("send queue backed up: dropped %d frames, waiting for IDR", before - len(self.queue))
+            if self.dropping:
+                if not keyframe:
+                    self.frames_dropped += 1
+                    return
+                self.dropping = False
+            self.queue.append((data, True))
+            self.cond.notify()
+
+    def close(self, why: str) -> None:
+        with self.cond:
+            if self.closed:
+                return
+            self.closed = True
+            self.cond.notify_all()
+        log.info("client %s closed (%s); sent %d frames, dropped %d",
+                 self.addr, why, self.frames_sent, self.frames_dropped)
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self.sock.close()
+        self.phone.client_gone(self)
+
+    # -- threads ----------------------------------------------------------
+    def _sender(self) -> None:
+        last_ping = time.monotonic()  # first PING after 1 s, so HELLO is always the first message
+        while True:
+            with self.cond:
+                while not self.queue and not self.closed:
+                    self.cond.wait(timeout=max(0.0, 1.0 - (time.monotonic() - last_ping)))
+                    if time.monotonic() - last_ping >= 1.0:
+                        break
+                if self.closed:
+                    return
+                item = self.queue.popleft() if self.queue else None
+            now = time.monotonic()
+            try:
+                if now - last_ping >= 1.0:
+                    self.sock.sendall(P.pack_ping())
+                    last_ping = now
+                if item is not None:
+                    self.sock.sendall(item[0])
+                    if item[1]:
+                        self.frames_sent += 1
+            except OSError as e:
+                self.close(f"send failed: {e}")
+                return
+
+    def _reader(self) -> None:
+        reader = P.MessageReader()
+        while not self.closed:
+            try:
+                data = self.sock.recv(65536)
+            except OSError:
+                data = b""
+            if not data:
+                self.close("laptop disconnected")
+                return
+            reader.feed(data)
+            try:
+                for msg in reader:
+                    if msg.type == P.MsgType.KEYFRAME_REQ:
+                        log.debug("KEYFRAME_REQ")
+                        self.phone.request_keyframe()
+                    elif msg.type == P.MsgType.PING:
+                        self.send_control(P.pack(P.MsgType.PONG, msg.payload))
+                    elif msg.type == P.MsgType.PONG:
+                        self.rtt_us = P.monotonic_us() - P.unpack_u64(msg.payload)
+            except P.ProtocolError as e:
+                self.close(f"protocol error: {e}")
+                return
+
+
+class FakePhone:
+    def __init__(self, args: argparse.Namespace) -> None:
+        self.args = args
+        self.fps = args.fps
+        self.width, self.height = args.size
+        self.hot = False
+        self.camera = args.camera
+        self.client: Client | None = None
+        self.lock = threading.Lock()
+        self.format_pending = False  # send FORMAT before the next keyframe
+        self.last_caps: tuple[int, int] | None = None
+        self.loop = GLib.MainLoop()
+
+        self.pipeline = Gst.parse_launch(
+            f"videotestsrc name=src is-live=true pattern={PATTERNS[self.camera]} "
+            f"! capsfilter name=caps caps={self._raw_caps()} "
+            f"! timeoverlay name=overlay halignment=left valignment=top font-desc=\"Sans 32\" "
+            f"text=\"{self._label()}\" "
+            f"! queue max-size-buffers=3 "  # overlay and encoder on separate threads, else < 30 fps
+            f"! x264enc name=enc tune=zerolatency speed-preset=ultrafast bframes=0 "
+            f"key-int-max={self.fps * 2} bitrate={args.bitrate} "
+            f"! h264parse config-interval=-1 "
+            f"! video/x-h264,stream-format=byte-stream,alignment=au "
+            f"! appsink name=out emit-signals=true sync=false max-buffers=4 drop=false"
+        )
+        self.src = self.pipeline.get_by_name("src")
+        self.capsfilter = self.pipeline.get_by_name("caps")
+        self.overlay = self.pipeline.get_by_name("overlay")
+        self.enc = self.pipeline.get_by_name("enc")
+        self.pipeline.get_by_name("out").connect("new-sample", self._on_sample)
+        bus = self.pipeline.get_bus()
+        bus.add_signal_watch()
+        bus.connect("message::error", self._on_error)
+
+    def _raw_caps(self) -> str:
+        w, h = (1280, 720) if self.hot else (self.width, self.height)
+        return f"video/x-raw,format=I420,width={w},height={h},framerate={self.fps}/1"
+
+    def _label(self) -> str:
+        w, h = (1280, 720) if self.hot else (self.width, self.height)
+        return f"fakephone {self.camera} {w}x{h}"
+
+    def format_info(self) -> dict:
+        w, h = self.last_caps or ((1280, 720) if self.hot else (self.width, self.height))
+        return {
+            "proto": P.PROTO_VERSION, "app": "fakephone", "device": "fakephone",
+            "camera": self.camera, "orientation": "landscape",
+            "width": w, "height": h, "fps": self.fps, "codec": "h264",
+            "bitrate": self.args.bitrate * 1000,
+        }
+
+    # -- encoder output ---------------------------------------------------
+    def _on_sample(self, appsink) -> Gst.FlowReturn:
+        sample = appsink.emit("pull-sample")
+        buf = sample.get_buffer()
+        keyframe = not buf.has_flags(Gst.BufferFlags.DELTA_UNIT)
+        s = sample.get_caps().get_structure(0)
+        caps_wh = (s.get_value("width"), s.get_value("height"))
+        ok, info = buf.map(Gst.MapFlags.READ)
+        if not ok:
+            return Gst.FlowReturn.OK
+        try:
+            au = bytes(info.data)
+        finally:
+            buf.unmap(info)
+
+        with self.lock:
+            client = self.client
+            if caps_wh != self.last_caps:
+                if self.last_caps is not None:
+                    self.format_pending = True
+                self.last_caps = caps_wh
+            send_format = self.format_pending and keyframe
+            if send_format:
+                self.format_pending = False
+        if client is None:
+            return Gst.FlowReturn.OK
+        age = time.monotonic() - client.started
+        if self.args.drop_after and age >= self.args.drop_after:
+            client.close("--drop-after")
+            return Gst.FlowReturn.OK
+        if self.args.stall_after and age >= self.args.stall_after:
+            return Gst.FlowReturn.OK  # keep socket + PINGs, send no frames
+        if send_format:
+            log.info("FORMAT %s", self.format_info())
+            client.send_control(P.pack_json(P.MsgType.FORMAT, self.format_info()))
+        client.send_frame(P.pack_frame(P.monotonic_us(), au, keyframe), keyframe)
+        return Gst.FlowReturn.OK
+
+    def request_keyframe(self) -> None:
+        ev = GstVideo.video_event_new_upstream_force_key_unit(Gst.CLOCK_TIME_NONE, True, 0)
+        self.enc.get_static_pad("src").send_event(ev)
+
+    # -- simulated phone events -------------------------------------------
+    def toggle_hot(self) -> bool:
+        self.hot = not self.hot
+        log.info("hot mode %s -> %s", "on" if self.hot else "off", self._raw_caps())
+        self.overlay.set_property("text", self._label())
+        self.capsfilter.set_property("caps", Gst.Caps.from_string(self._raw_caps()))
+        self.request_keyframe()
+        return GLib.SOURCE_CONTINUE
+
+    def flip_camera(self) -> bool:
+        self.camera = "front" if self.camera == "rear" else "rear"
+        log.info("camera -> %s", self.camera)
+        Gst.util_set_object_arg(self.src, "pattern", PATTERNS[self.camera])
+        self.overlay.set_property("text", self._label())
+        with self.lock:
+            self.format_pending = True
+        self.request_keyframe()
+        return GLib.SOURCE_CONTINUE
+
+    # -- networking -------------------------------------------------------
+    def _accept_loop(self, server: socket.socket) -> None:
+        while True:
+            try:
+                sock, addr = server.accept()
+            except OSError:
+                return
+            with self.lock:
+                busy = self.client is not None
+                if not busy:
+                    self.client = Client(self, sock, addr)
+                    client = self.client
+            if busy:
+                log.info("second client %s refused (one client at a time)", addr)
+                sock.close()
+                continue
+            log.info("client %s connected", addr)
+            client.start()
+            self.request_keyframe()
+
+    def client_gone(self, client: Client) -> None:
+        with self.lock:
+            if self.client is client:
+                self.client = None
+
+    def _on_error(self, bus, msg) -> None:
+        err, dbg = msg.parse_error()
+        log.error("pipeline error: %s (%s)", err.message, dbg)
+        self.loop.quit()
+
+    def run(self) -> int:
+        host, port = self.args.listen
+        server = socket.create_server((host, port), reuse_port=False)
+        log.info("listening on %s:%d, %s, %d fps, %d kbps", host, port, self._raw_caps(), self.fps,
+                 self.args.bitrate)
+        threading.Thread(target=self._accept_loop, args=(server,), daemon=True, name="fp-accept").start()
+        self.pipeline.set_state(Gst.State.PLAYING)
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, self.toggle_hot)
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR2, self.flip_camera)
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, sig, self._quit)
+        if self.args.exit_after:
+            GLib.timeout_add(int(self.args.exit_after * 1000), self._quit)
+        print(f"READY {host}:{port}", flush=True)  # tests wait for this line
+        self.loop.run()
+        server.close()
+        if self.client:
+            self.client.close("exiting")
+        self.pipeline.set_state(Gst.State.NULL)
+        return 0
+
+    def _quit(self) -> bool:
+        self.loop.quit()
+        return GLib.SOURCE_REMOVE
+
+
+def sock_opts(sock: socket.socket) -> None:
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+
+
+def parse_hostport(s: str) -> tuple[str, int]:
+    host, _, port = s.rpartition(":")
+    return host or "127.0.0.1", int(port)
+
+
+def parse_size(s: str) -> tuple[int, int]:
+    w, _, h = s.partition("x")
+    return int(w), int(h)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--listen", type=parse_hostport, default=("127.0.0.1", P.DEFAULT_PORT),
+                    help="host:port to listen on (default 127.0.0.1:7341)")
+    ap.add_argument("--size", type=parse_size, default=(1920, 1080), help="WxH (default 1920x1080)")
+    ap.add_argument("--fps", type=int, default=30)
+    ap.add_argument("--bitrate", type=int, default=8000, help="kbps (default 8000)")
+    ap.add_argument("--camera", choices=PATTERNS, default="rear")
+    ap.add_argument("--drop-after", type=float, default=0.0, metavar="S")
+    ap.add_argument("--stall-after", type=float, default=0.0, metavar="S")
+    ap.add_argument("--exit-after", type=float, default=0.0, metavar="S")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    args = ap.parse_args()
+    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
+                        format="%(asctime)s fakephone %(levelname)s %(message)s")
+    Gst.init(None)
+    return FakePhone(args).run()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
