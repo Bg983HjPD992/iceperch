@@ -93,10 +93,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         server.publish(snap)
         ticks += 1
         if args.stats and ticks % args.stats == 0:
-            cam, ph, sm = snap["camera"], snap["phone"], snap["stream"]
-            log.info("mode=%s link=%s in=%sfps decoded=%sfps out=%sfps %sMbps rtt=%sms gated=%d",
-                     cam["mode"], ph["state"], sm["fps_received"], sm["fps_decoded"], cam["output_fps"],
-                     sm["mbps"], ph["rtt_ms"], sm["dropped_waiting_for_keyframe"])
+            log.info("%s", ST.format_stats_line(snap))
         return GLib.SOURCE_CONTINUE
 
     tick()

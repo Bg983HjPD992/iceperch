@@ -234,3 +234,16 @@ def format_status(st: dict) -> str:
         old = " (older than 0.13: another camera app closing can end this camera's video; run install.sh)"
     lines.append(f"  module   v4l2loopback {mv or 'unknown'}{old}")
     return "\n".join(lines)
+
+
+def format_stats_line(st: dict) -> str:
+    """The periodic `--stats` log line. Stream figures only while a phone is connected."""
+    cam, ph, sm = st["camera"], st["phone"], st["stream"]
+    parts = [f"mode={cam['mode']}", f"link={ph['state']}"]
+    if ph["state"] == "connected":
+        parts += [f"in={_num(sm['fps_received'])}fps", f"decoded={_num(sm['fps_decoded'])}fps"]
+    parts.append(f"out={_num(cam['output_fps'])}fps")
+    if ph["state"] == "connected":
+        parts += [f"{_num(sm['mbps'])}Mbps", f"rtt={_num(ph['rtt_ms'])}ms"]
+    parts.append(f"gated={sm['dropped_waiting_for_keyframe']}")
+    return " ".join(parts)

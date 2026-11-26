@@ -73,6 +73,20 @@ class FormatTest(unittest.TestCase):
         self.assertNotIn("Mbps", text)
         self.assertIn("older than 0.13", text)
 
+    def test_stats_line(self):
+        self.assertEqual(ST.format_stats_line(self.snapshot()),
+                         "mode=live link=connected in=29.9fps decoded=29.9fps out=30.0fps 24.5Mbps rtt=1.2ms gated=0")
+        st = self.snapshot(state="waiting", rtt_ms=None)
+        st["camera"]["mode"] = "placeholder"
+        st["stream"].update(mbps=None, fps_received=None, fps_decoded=None)
+        line = ST.format_stats_line(st)
+        self.assertEqual(line, "mode=placeholder link=waiting out=30.0fps gated=0")
+        self.assertNotIn("None", line)
+        # Connected but no rate yet (first seconds): dashes, never "None".
+        st = self.snapshot(rtt_ms=None)
+        st["stream"].update(mbps=None, fps_received=None)
+        self.assertNotIn("None", ST.format_stats_line(st))
+
 
 class StatusSocketTest(unittest.TestCase):
     def setUp(self):
