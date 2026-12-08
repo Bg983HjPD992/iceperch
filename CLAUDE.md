@@ -53,6 +53,17 @@ ios/               Xcode project (built on the Mac only)
   and prepend SPS/PPS to every IDR (see PROTOCOL.md).
 - Foreground only (iOS stops the camera in background): disable idle timer, dim screen after 10 s.
 
+## Git and machines
+
+- Remote `origin` = the user's Forgejo, `ssh://git@<forgejo-host>/seamas/phonecam.git`, branch `main`.
+  It will be open-sourced on GitHub later.
+- Commit identity: `seamas <74572050+Bg983HjPD992@users.noreply.github.com>` only. Never the personal
+  email (the global git config holds it). In a fresh clone, set it repo-locally and check
+  `git config user.email` before the first commit. Pushing to Forgejo is fine.
+- Linux work happens on the Latitude (the iPhone is plugged in there to test video). iOS work happens on the
+  Mac. Status: `linux/PLAN.md`, `ios/PLAN.md`. Handoff notes: `HANDOFF.md`.
+- Firefox is the user's meeting browser (Zoom/Teams run in it), so browser checks go Firefox first.
+
 ## Working rules
 
 - Small commits, one milestone step at a time; update SPEC.md decisions if behaviour changes.

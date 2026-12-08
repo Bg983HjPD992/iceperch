@@ -1,6 +1,7 @@
 # Linux side — implementation plan (milestone 2)
 
-Status as of 2026-11-25. Steps 1–4 are built and tested; step 8 is started; the rest is planned.
+Status as of 2026-12-07. Steps 1–7 are built and tested (step 7's reboot check pending); step 8 waits for the
+real phone stream (iOS app: `ios/PLAN.md`).
 
 ## Running it
 
@@ -9,7 +10,7 @@ linux/install/install.sh --disable-conflicting   # once: module config, user ser
 phonecam status                                  # what the installed service is doing
 journalctl --user -u phonecam -f                 # the installed service's log
 systemctl --user stop phonecam                   # before running the tests (they need the camera free)
-cd linux && python3 -m unittest discover -s tests -t .   # 37 tests, ~85 s
+cd linux && python3 -m unittest discover -s tests -t .   # 38 tests, ~85 s
 tools/fakephone                                  # phone side on 127.0.0.1:7341 (SIGUSR1 = 720p, SIGUSR2 = flip)
 python3 -m phonecam run --connect tcp://127.0.0.1:7341 --stats 5   # checkout service, fakephone (default: usbmux)
 python3 -m http.server 8734 -d tools             # then open http://localhost:8734/camtest.html
@@ -119,5 +120,3 @@ vapostproc 14–21% (including the 709->601 conversion), live on the software fa
   no mute or ended events, the longest frame gap was 100 ms, and Chrome measured 25.6–30.5 fps (dips while
   fakephone encodes). Before the reload, headless Chrome had stopped seeing the loopback reliably,
   probably because a GStreamer reader was killed mid-`REQBUFS` while being traced. The reload fixed that.
-- The loaded loopback is still Iriun's (`/dev/video4`, label "Iriun Webcam"). Relabelling needs the modprobe
-  conf changed and the module reloaded (sudo, Iriun stopped). Until step 7, run with `--device /dev/video4`.
