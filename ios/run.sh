@@ -1,5 +1,6 @@
 #!/bin/sh
-# Build phonecam, install it on the plugged-in iPhone and launch it. Run from anywhere.
+# Build phonecam, install it on the iPhone and launch it. Run from anywhere. The phone may be on USB or,
+# once paired, on the same Wi-Fi (e.g. plugged into the Linux laptop for testing).
 #   ios/run.sh            build + install + launch
 #   ios/run.sh build      build only
 # Signing: free Apple ID personal team. The team id is kept out of the repo, in ios/.team
@@ -10,7 +11,7 @@ cd "$(dirname "$0")"
 [ -s .team ] || { echo "ios/.team is missing: put your signing team id in it (see the top of this script)" >&2; exit 1; }
 TEAM=$(tr -d ' \n' < .team)
 # Build for the plugged-in phone itself: that also registers it with the free team for provisioning.
-DEVICE=$(xcrun devicectl list devices 2>/dev/null | awk '/iPhone/ && /connected/ {for (i=1;i<=NF;i++) if ($i ~ /^[0-9A-F]{8}-[0-9A-F]{16}$/) {print $i; exit}}')
+DEVICE=$(xcrun devicectl list devices 2>/dev/null | awk '/iPhone/ && /physical/ && (/connected/ || /available/) {for (i=1;i<=NF;i++) if ($i ~ /^[0-9A-F]{8}-[0-9A-F]{16}$/) {print $i; exit}}')
 [ -n "$DEVICE" ] || { echo "no connected iPhone found (xcrun devicectl list devices)" >&2; exit 1; }
 DD="${PHONECAM_DERIVED_DATA:-$HOME/Library/Developer/Xcode/DerivedData/phonecam-cli}"
 

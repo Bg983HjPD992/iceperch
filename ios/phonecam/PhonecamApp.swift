@@ -16,7 +16,13 @@ struct PhonecamApp: App {
             ContentView(model: model)
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
-            model.setActive(phase == .active)
+            // Only a real trip to the background stops streaming. `.inactive` (Control Center, the
+            // notification shade, the start of a swipe up) must not drop the laptop.
+            switch phase {
+            case .active: model.setActive(true)
+            case .background: model.setActive(false)
+            default: break
+            }
         }
     }
 }

@@ -25,6 +25,10 @@ final class StreamServer: @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "phonecam.server", qos: .userInteractive)
     private var listener: NWListener?
+    /// A cancelled listener that has not reached `.cancelled` yet. A new one is not created until it has,
+    /// or the new bind to 7341 can fail and leave the listener stuck in `.waiting` (seen after a swipe-up).
+    private var closingListener: NWListener?
+    private var closingSince = Date.distantPast
     private var client: Client?
     private var running = false
     private let connectedLock = NSLock()
@@ -46,8 +50,7 @@ final class StreamServer: @unchecked Sendable {
     func stop() {
         queue.async {
             self.running = false
-            self.listener?.cancel()
-            self.listener = nil
+            self.closeListener()
             self.client?.close("server stopped")
             self.client = nil
             self.setHasClient(false)
@@ -62,6 +65,13 @@ final class StreamServer: @unchecked Sendable {
 
     private func startListener() {
         guard running, listener == nil else { return }
+        if let closing = closingListener {
+            // Normally `.cancelled` arrives within milliseconds; don't wait forever if it never does.
+            guard Date().timeIntervalSince(closingSince) > 2 else { return }
+            log("previous listener never reported cancelled; starting anyway")
+            closing.stateUpdateHandler = nil
+            closingListener = nil
+        }
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
         let params = NWParameters(tls: nil, tcp: tcp)
@@ -69,7 +79,10 @@ final class StreamServer: @unchecked Sendable {
         params.allowLocalEndpointReuse = true
         do {
             let listener = try NWListener(using: params, on: NWEndpoint.Port(rawValue: Wire.port)!)
-            listener.stateUpdateHandler = { [weak self] in self?.listenerState($0, listener) }
+            listener.stateUpdateHandler = { [weak self, weak listener] state in
+                guard let self, let listener else { return }
+                self.listenerState(state, listener)
+            }
             listener.newConnectionHandler = { [weak self] in self?.accept($0) }
             listener.start(queue: queue)
             self.listener = listener
@@ -79,24 +92,45 @@ final class StreamServer: @unchecked Sendable {
     }
 
     private func listenerState(_ newState: NWListener.State, _ which: NWListener) {
+        if which === closingListener {
+            if case .cancelled = newState {
+                which.stateUpdateHandler = nil
+                closingListener = nil
+                startListener()  // if start() came while it was closing
+            }
+            return
+        }
         guard which === listener else { return }
         switch newState {
         case .ready:
             log("listening on loopback port \(Wire.port)")
             if client == nil { state = .waiting }
+        case .waiting(let error):
+            // Not listening (e.g. the port is still held): restart rather than wait for a change that
+            // may never come.
+            closeListener()
+            retryListener("listener waiting: \(error)")
         case .failed(let error):
-            which.cancel()
-            listener = nil
+            closeListener()
             retryListener("listener failed: \(error)")
         default:
             break
         }
     }
 
+    private func closeListener() {
+        guard let listener else { return }
+        listener.newConnectionHandler = nil
+        closingListener = listener
+        closingSince = Date()
+        self.listener = nil
+        listener.cancel()
+    }
+
     private func retryListener(_ why: String) {
         log(why)
         state = .failed(why)
-        queue.asyncAfter(deadline: .now() + 1) { self.startListener() }
+        queue.asyncAfter(deadline: .now() + 0.5) { self.startListener() }
     }
 
     private func accept(_ connection: NWConnection) {
