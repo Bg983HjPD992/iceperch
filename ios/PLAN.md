@@ -1,6 +1,6 @@
 # iOS side — implementation plan (milestone 1 phone half, then milestone 3)
 
-Status as of 2026-12-08: steps 1–2 done on the Mac (step 2's Linux check is pending with the user). The Linux side is built and waiting for a real stream (see
+Status as of 2026-12-08: steps 1–2 done. The Linux side is built and waiting for a real stream (see
 `linux/PLAN.md`). This file is the iOS counterpart of that plan; keep its Steps table current.
 
 ## What the Linux side already expects (don't re-derive; it's built and tested)
@@ -43,7 +43,7 @@ which bytes go out and in what order (HELLO first, FORMAT before the IDR that fo
 | # | Step | Check | State |
 |---|------|-------|-------|
 | 1 | Xcode project in `ios/` (SwiftUI, iOS 27, one screen, bundle id to agree with the user), signs with the free Apple ID, builds and installs from the command line. Camera permission string. Screen stays on (`isIdleTimerDisabled`) | `xcodebuild` build + install onto the phone; app opens | done 2026-12-08 |
-| 2 | Stream server: `NWListener` on TCP 7341, one client (a second is closed), PROTOCOL.md framing in Swift, HELLO on connect, PING every 1 s, PONG replies, KEYFRAME_REQ hook. Swift unit tests for the framer. Plus `tools/phoneprobe` on the Mac | Swift tests; phoneprobe over USB from the Mac sees HELLO and PINGs; on Linux, `phonecam status` changes from "app is not open" to connecting / no frames || Mac done 2026-12-08 (12 Swift tests; phoneprobe: HELLO, PINGs 1.00 s apart, RTT ~2 ms, second client refused, silent laptop dropped after 4 s). Linux check pending |
+| 2 | Stream server: `NWListener` on TCP 7341, one client (a second is closed), PROTOCOL.md framing in Swift, HELLO on connect, PING every 1 s, PONG replies, KEYFRAME_REQ hook. Swift unit tests for the framer. Plus `tools/phoneprobe` on the Mac | Swift tests; phoneprobe over USB from the Mac sees HELLO and PINGs; on Linux, `phonecam status` changes from "app is not open" to connecting / no frames || Mac done 2026-12-08 (12 Swift tests; phoneprobe: HELLO, PINGs 1.00 s apart, RTT ~2 ms, second client refused, silent laptop dropped after 4 s). Linux 2026-12-08: `phonecam status` shows the phone connected with HELLO's device/camera/size and a 1.6 ms round trip, reconnecting every ~2 s as expected with no frames |
 | 3 | Capture + encode: `AVCaptureSession`, rear physical wide camera (`builtInWideAngleCamera`, never the virtual multi-camera), 1080p30, stabilization off. `VTCompressionSession` H.264: RealTime, `EnableLowLatencyRateControl`, AllowFrameReordering=false, keyframe every 2 s and on request, ~25 Mbps, BT.709 tags. AVCC→Annex B, SPS/PPS before every IDR, `pts_us` = capture time | phoneprobe dump plays in ffplay; `ffprobe` shows no B-frames and SPS/PPS per IDR; **on Linux: live video in Firefox** | |
 | 4 | Milestone 1 tests: sharpness vs Iriun side by side; lag via the clap test (film screen + clap with another phone, target < 150 ms) | manual, user | |
 | 5 | Orientation: landscape = 1080p full frame; portrait = 4K capture, centre 16:9 crop, scaled to 1920×1080. FORMAT + IDR on change. Tap preview = flip front/rear (remembered). Dim to black overlay after 10 s, tap wakes. Status line: "Waiting for laptop" / "Live via USB" | on Linux: rotate the phone and flip the camera while Firefox is open; the camera never drops | |
