@@ -4,7 +4,7 @@ import PackageDescription
 
 let package = Package(
     name: "PhonecamKit",
-    platforms: [.iOS("27.0"), .macOS("26.0")],
+    platforms: [.iOS("17.0"), .macOS("14.0")],
     products: [
         .library(name: "PhonecamProtocol", targets: ["PhonecamProtocol"]),
     ],

@@ -18,7 +18,7 @@ user service (`linux/`) that receives it and feeds a v4l2loopback virtual camera
 ## Repo layout
 
 ```
-SPEC.md  PROTOCOL.md  CLAUDE.md
+README.md  LICENSE  PRIVACY.md  SPEC.md  PROTOCOL.md  CLAUDE.md
 linux/
   phonecam/        Python package: service, receiver, pipeline, status socket
   tools/fakephone  test sender implementing the phone side of PROTOCOL.md
@@ -59,8 +59,8 @@ ios/               iOS app (built on the Mac only); see ios/PLAN.md
 
 ## Git and machines
 
-- Remote `origin` = the user's Forgejo, `ssh://git@<forgejo-host>/seamas/phonecam.git`, branch `main`.
-  It will be open-sourced on GitHub later.
+- Remote `origin` = the user's private Forgejo (see `git remote -v`), branch `main`. It will be open-sourced
+  on GitHub (MIT). Keep personal details (names, emails, hostnames, IPs, signing team IDs) out of the repo.
 - Commit identity: `seamas <74572050+Bg983HjPD992@users.noreply.github.com>` only. Never the personal
   email (the global git config holds it). In a fresh clone, set it repo-locally and check
   `git config user.email` before the first commit. Pushing to Forgejo is fine.

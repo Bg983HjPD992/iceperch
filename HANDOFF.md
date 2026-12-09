@@ -42,8 +42,7 @@ tap-to-flip.
 2. iPhone: plug into the Mac, tap Trust, and turn on **Developer Mode** (Settings → Privacy & Security). It
    appears after Xcode has seen the phone; the phone restarts.
 3. Forgejo access: create an SSH key on the Mac (`ssh-keygen -t ed25519`) and add the public key in Forgejo
-   (Settings → SSH Keys). Check `ssh -T git@<forgejo-host>`. If that name doesn't resolve on the Mac, the
-   host is <forgejo-ip>.
+   (Settings → SSH Keys). Check `ssh -T git@<forgejo-host>`.
 4. Clone and set the commit identity (never the personal email):
    ```
    git clone ssh://git@<forgejo-host>/seamas/phonecam.git ~/phonecam
