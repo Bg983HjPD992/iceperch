@@ -58,8 +58,12 @@ final class StreamServer: @unchecked Sendable {
         }
     }
 
-    /// Queue a message for the connected laptop, if any (FRAME and FORMAT, from step 3).
+    /// Queue a control message (HELLO, FORMAT, ...) for the connected laptop, if any. Never dropped.
     func send(_ data: Data) { queue.async { self.client?.send(data) } }
+
+    /// Queue a FRAME. Dropped while the link is backed up (PROTOCOL.md "Liveness": send queue above
+    /// ~0.5 s of video -> drop until it drains, then an IDR).
+    func sendFrame(_ data: Data, keyframe: Bool) { queue.async { self.client?.sendFrame(data, keyframe: keyframe) } }
 
     // MARK: listener
 
@@ -175,6 +179,10 @@ private final class Client: @unchecked Sendable {
     /// The laptop PINGs every 1 s; this long without any message means it is gone (e.g. the cable was
     /// pulled without a clean close), and the slot is freed so the next connection is not refused.
     static let silenceTimeout: TimeInterval = 4
+    /// Frames handed to the connection but not yet taken by TCP. Above this (0.5 s at 30 fps) the link is
+    /// backed up: drop frames until it is down to `resumeBelow`, then restart from a fresh keyframe.
+    static let backedUpFrames = 15
+    static let resumeBelow = 3
 
     private let connection: NWConnection
     private let queue: DispatchQueue
@@ -183,6 +191,10 @@ private final class Client: @unchecked Sendable {
     private var pingTimer: DispatchSourceTimer?
     private var lastHeard = Date()
     private var closed = false
+    private var framesInFlight = 0
+    private var dropping = false         // backed up: frames are being dropped
+    private var awaitingKeyframe = false // drained, keyframe requested: drop until it arrives
+    private var droppedFrames = 0
 
     init(connection: NWConnection, queue: DispatchQueue, server: StreamServer) {
         self.connection = connection
@@ -213,6 +225,39 @@ private final class Client: @unchecked Sendable {
         guard !closed else { return }
         connection.send(content: data, completion: .contentProcessed { [weak self] error in
             if let error { self?.close("send failed: \(error)") }
+        })
+    }
+
+    func sendFrame(_ data: Data, keyframe: Bool) {
+        guard !closed else { return }
+        // Only the phone's own queue is visible here; kernel and usbmux buffers downstream add more. At the
+        // fixed USB bitrate a 4 Mbit/s reader still sees ~1.5 s of lag (one IDR alone is 0.3-0.6 s of
+        // it), instead of lag that grows without end. Real slow links need a lower bitrate: Wi-Fi, after v1.
+        // (Using the PING round trip as a second signal was tried and made no difference.)
+        if !dropping && !awaitingKeyframe && framesInFlight > Self.backedUpFrames {
+            dropping = true
+            server?.log("link backed up (\(framesInFlight) frames queued): dropping frames until it drains")
+        }
+        if dropping {
+            if framesInFlight >= Self.resumeBelow {
+                droppedFrames += 1
+                return
+            }
+            // Drained: ask for an IDR and send nothing until it comes, so the laptop resumes cleanly.
+            dropping = false
+            awaitingKeyframe = true
+            server?.clientWantsKeyframe()
+        }
+        if awaitingKeyframe {
+            guard keyframe else { droppedFrames += 1; return }
+            awaitingKeyframe = false
+            server?.log("link drained: resuming with a keyframe (\(droppedFrames) frames dropped so far)")
+        }
+        framesInFlight += 1
+        connection.send(content: data, completion: .contentProcessed { [weak self] error in
+            guard let self else { return }
+            self.framesInFlight -= 1
+            if let error { self.close("send failed: \(error)") }
         })
     }
 

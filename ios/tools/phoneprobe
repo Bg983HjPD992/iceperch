@@ -7,6 +7,7 @@ system usbmuxd, using the Linux service's own stdlib modules (linux/phonecam/pro
   phoneprobe                     5 s probe over USB: HELLO, PINGs, round trip, frames, keyframes
   phoneprobe -t 20 -o out.h264   20 s, and write the video (from the first keyframe) for ffplay/ffprobe
   phoneprobe --second-client     also check that a second connection is refused while the first is open
+  phoneprobe --slow 3 -t 20      read at only 3 Mbit/s: the phone must drop frames, not let lag grow
   phoneprobe --connect tcp://127.0.0.1:7341   probe a TCP address instead (e.g. linux/tools/fakephone)
 
 Like the laptop it sends KEYFRAME_REQ after HELLO, PINGs every 1 s and answers PINGs with PONG.
@@ -239,6 +240,11 @@ def probe(args) -> int:
     first_frame_at: float | None = None
     last_frame_at: float | None = None
     closed_by_phone = False
+    # Phone clock minus ours, from the phone's PINGs (its timestamps); the largest value has the least
+    # transit delay in it. Frame age = our time + offset - pts_us.
+    clock_offset_us: int | None = None
+    ages_ms: list[tuple[float, float]] = []  # (t, age)
+    read_budget_t = time.monotonic()
     sps_info: dict | None = None
     slice_counts: dict[str, int] = {}
 
@@ -258,7 +264,7 @@ def probe(args) -> int:
             if p:
                 problem(p)
         try:
-            data = sock.recv(256 * 1024)
+            data = sock.recv(64 * 1024 if args.slow else 256 * 1024)
         except socket.timeout:
             continue
         except OSError as e:
@@ -268,6 +274,12 @@ def probe(args) -> int:
             closed_by_phone = True
             print("phone closed the connection")
             break
+        if args.slow:
+            # Throttle: never read faster than args.slow Mbit/s on average.
+            read_budget_t = max(read_budget_t, time.monotonic()) + len(data) * 8 / (args.slow * 1e6)
+            pause = read_budget_t - time.monotonic()
+            if pause > 0:
+                time.sleep(pause)
         reader.feed(data)
         try:
             for msg in reader:
@@ -293,12 +305,16 @@ def probe(args) -> int:
                     print(f"{t:6.2f}s -> KEYFRAME_REQ")
                 elif msg.type == P.MsgType.PING:
                     pings_from_phone.append(t)
+                    off = P.unpack_u64(msg.payload) - P.monotonic_us()
+                    clock_offset_us = off if clock_offset_us is None else max(clock_offset_us, off)
                     sock.sendall(P.pack(P.MsgType.PONG, msg.payload))
                 elif msg.type == P.MsgType.PONG:
                     rtts_ms.append((P.monotonic_us() - P.unpack_u64(msg.payload)) / 1000)
                 elif msg.type == P.MsgType.FRAME:
                     pts, au = P.unpack_frame(msg.payload)
                     au = bytes(au)
+                    if clock_offset_us is not None:
+                        ages_ms.append((t, (P.monotonic_us() + clock_offset_us - pts) / 1000))
                     frames += 1
                     nbytes += len(msg.payload)
                     first_frame_at = first_frame_at if first_frame_at is not None else t
@@ -348,7 +364,7 @@ def probe(args) -> int:
     gaps = [b - a for a, b in zip(pings_from_phone, pings_from_phone[1:])]
     print(f"PINGs from phone: {len(pings_from_phone)}"
           + (f", interval {min(gaps):.2f}-{max(gaps):.2f} s" if gaps else ""))
-    if not closed_by_phone and elapsed > 2.5:
+    if not closed_by_phone and elapsed > 2.5 and not args.slow:  # a throttled reader delays PINGs too
         if not pings_from_phone:
             problem("no PING from the phone (expected every 1 s)")
         elif gaps and max(gaps) > 1.5:
@@ -363,11 +379,22 @@ def probe(args) -> int:
         fps = (frames - 1) / span if span > 0 else 0.0
         print(f"frames: {frames} ({keyframes} keyframes), {fps:.1f} fps, "
               f"{nbytes * 8 / max(span, 1e-3) / 1e6:.1f} Mbps, longest keyframe gap {max_key_gap:.2f} s")
-        if max_key_gap > 2.5:
+        if max_key_gap > 2.5 and not args.slow:  # dropped while backed up
             problem(f"keyframe gap {max_key_gap:.2f} s (expected at most 2 s)")
         if keyframes == 0:
             problem("no keyframe (sent KEYFRAME_REQ)")
         print("slices: " + ", ".join(f"{k} {v}" for k, v in sorted(slice_counts.items())))
+        if ages_ms:
+            vals = sorted(a for _, a in ages_ms)
+            tail = sorted(a for tt, a in ages_ms if tt >= elapsed - 3) or vals
+            print(f"frame age (capture -> received, +/- one-way delay): median {vals[len(vals) // 2]:.0f} ms, "
+                  f"max {vals[-1]:.0f} ms; last 3 s median {tail[len(tail) // 2]:.0f} ms")
+            if args.slow:
+                # Bounded lag is the goal on a slow link; growing lag is the failure.
+                first = sorted(a for tt, a in ages_ms if tt < elapsed / 2) or vals
+                end, start = tail[len(tail) // 2], first[len(first) // 2]
+                if end > 2000 and end > 2 * start:
+                    problem(f"lag grows on a slow link: {start:.0f} ms in the first half, {end:.0f} ms at the end")
         if slice_counts.get("B"):
             problem(f"{slice_counts['B']} B slices (PROTOCOL.md: no B-frames)")
         if sps_info:
@@ -404,6 +431,7 @@ def main() -> int:
     ap.add_argument("-o", "--out", help="write the H.264 stream (Annex B) here")
     ap.add_argument("--second-client", action="store_true", help="check a second connection is refused")
     ap.add_argument("--connect", metavar="tcp://HOST:PORT", help="TCP instead of USB")
+    ap.add_argument("--slow", type=float, metavar="MBPS", help="read at most this many Mbit/s (backpressure test)")
     args = ap.parse_args()
     try:
         return probe(args)
