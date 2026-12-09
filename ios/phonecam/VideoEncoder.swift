@@ -47,14 +47,11 @@ final class VideoEncoder: @unchecked Sendable {
         }
     }
 
-    /// Called on the capture queue for every camera frame that should be sent.
-    func encode(_ sampleBuffer: CMSampleBuffer) {
-        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-
+    /// Called on the capture queue for every frame that should be sent (1920×1080, upright).
+    func encode(_ pixelBuffer: CVPixelBuffer, pts: CMTime, forceKeyframe: Bool = false) {
         let (session, forceKey): (VTCompressionSession?, Bool) = lock.withLock {
             if session == nil { session = makeSession() }
-            let force = keyframePending
+            let force = keyframePending || forceKeyframe
             keyframePending = false
             return (session, force)
         }

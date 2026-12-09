@@ -3,28 +3,38 @@ import Observation
 import PhonecamProtocol
 import UIKit
 
-/// Owns the camera, encoder and stream server, and turns their state into the app's one status line.
+/// Owns the camera, encoder and stream server, the status line, and the screen dimming.
 @MainActor @Observable
 final class AppModel {
+    static let dimAfter: TimeInterval = 10
+
     private(set) var status = "Waiting for laptop"
     private(set) var detail = ""
+    private(set) var dimmed = false
+    private(set) var cameraName = "rear"
 
+    let camera = CameraPipeline()
     private let server: StreamServer
-    private let camera = CameraPipeline()
     private let encoder = VideoEncoder(width: CameraPipeline.width, height: CameraPipeline.height,
                                        fps: CameraPipeline.fps, bitrate: 25_000_000)
     private var cameraDenied = false
+    private var lastTouch = Date()
+    private var dimTimer: Timer?
+    private var savedBrightness: CGFloat?
 
     init() {
         let device = Self.deviceModel()
         let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
         let encoder = self.encoder
-        // Landscape rear camera only until step 5 (orientation, flip).
-        server = StreamServer {
-            FormatInfo(app: appVersion, device: device, camera: "rear", orientation: "landscape",
-                       width: Int(encoder.width), height: Int(encoder.height), fps: Int(encoder.fps),
-                       bitrate: encoder.bitrate)
+        let camera = self.camera
+        let formatInfo: @Sendable () -> FormatInfo = {
+            let state = camera.state
+            return FormatInfo(app: appVersion, device: device, camera: state.camera.rawValue,
+                              orientation: state.orientation.rawValue,
+                              width: Int(encoder.width), height: Int(encoder.height), fps: Int(encoder.fps),
+                              bitrate: encoder.bitrate)
         }
+        server = StreamServer(formatInfo: formatInfo)
         let server = self.server
         server.onKeyframeRequest = { encoder.requestKeyframe() }
         server.onStateChange = { [weak self] state in
@@ -32,11 +42,17 @@ final class AppModel {
         }
         // Encode only while a laptop is connected: it keeps the phone cooler, and every new connection
         // starts with a keyframe anyway.
-        camera.onFrame = { sample in
-            if server.hasClient { encoder.encode(sample) }
+        camera.onFrame = { [weak self] pixels, pts, state, changed in
+            if changed {
+                // PROTOCOL.md: FORMAT when camera/orientation changes; the next FRAME is a keyframe.
+                server.send(Encode.json(.format, formatInfo()))
+                Task { @MainActor in self?.cameraName = state.camera.rawValue }
+            }
+            if server.hasClient { encoder.encode(pixels, pts: pts, forceKeyframe: changed) }
         }
         encoder.onOutput = { out in
-            server.send(Encode.frame(ptsUs: out.ptsUs, accessUnit: out.annexB, keyframe: out.keyframe))
+            server.sendFrame(Encode.frame(ptsUs: out.ptsUs, accessUnit: out.annexB, keyframe: out.keyframe),
+                             keyframe: out.keyframe)
         }
     }
 
@@ -50,12 +66,61 @@ final class AppModel {
                     if !ok { self.status = "Camera access needed"; self.detail = "Settings → phonecam → Camera" }
                 }
             }
+            wake()
         } else {
             camera.stop()
             server.stop()
             encoder.invalidate()
+            dimTimer?.invalidate()
+            restoreBrightness()
         }
     }
+
+    /// The one control. Dimmed: wake the screen. Awake: flip front/rear.
+    func tapped() {
+        if dimmed {
+            wake()
+        } else {
+            camera.flipCamera()
+            wake()
+        }
+    }
+
+    // MARK: dimming (SPEC.md "Staying alive")
+
+    private func wake() {
+        lastTouch = Date()
+        if dimmed {
+            dimmed = false
+            restoreBrightness()
+        }
+        dimTimer?.invalidate()
+        dimTimer = Timer.scheduledTimer(withTimeInterval: Self.dimAfter, repeats: false) { [weak self] _ in
+            Task { @MainActor in self?.dim() }
+        }
+    }
+
+    private func dim() {
+        guard !dimmed, Date().timeIntervalSince(lastTouch) >= Self.dimAfter - 0.5 else { return }
+        dimmed = true
+        if let screen = Self.screen {
+            savedBrightness = screen.brightness
+            screen.brightness = 0
+        }
+    }
+
+    private func restoreBrightness() {
+        if let saved = savedBrightness, let screen = Self.screen {
+            screen.brightness = saved
+        }
+        savedBrightness = nil
+    }
+
+    private static var screen: UIScreen? {
+        UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.screen }.first
+    }
+
+    // MARK: status
 
     private func show(_ state: StreamServer.State) {
         guard !cameraDenied else { return }

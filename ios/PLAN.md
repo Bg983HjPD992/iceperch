@@ -1,6 +1,6 @@
 # iOS side — implementation plan (milestone 1 phone half, then milestone 3)
 
-Status as of 2026-12-08: steps 1–2 done; step 3 streams on the Mac, Linux/Firefox check pending. The Linux side is built and waiting for a real stream (see
+Status as of 2026-12-09: steps 1–3 and 6 done; step 5 built and checked remotely, hands-on checks pending; step 4 is the user's. The Linux side is built and waiting for a real stream (see
 `linux/PLAN.md`). This file is the iOS counterpart of that plan; keep its Steps table current.
 
 ## What the Linux side already expects (don't re-derive; it's built and tested)
@@ -46,8 +46,8 @@ which bytes go out and in what order (HELLO first, FORMAT before the IDR that fo
 | 2 | Stream server: `NWListener` on TCP 7341, one client (a second is closed), PROTOCOL.md framing in Swift, HELLO on connect, PING every 1 s, PONG replies, KEYFRAME_REQ hook. Swift unit tests for the framer. Plus `tools/phoneprobe` on the Mac | Swift tests; phoneprobe over USB from the Mac sees HELLO and PINGs; on Linux, `phonecam status` changes from "app is not open" to connecting / no frames || Mac done 2026-12-08 (12 Swift tests; phoneprobe: HELLO, PINGs 1.00 s apart, RTT ~2 ms, second client refused, silent laptop dropped after 4 s). Linux 2026-12-08: `phonecam status` shows the phone connected with HELLO's device/camera/size and a 1.6 ms round trip, reconnecting every ~2 s as expected with no frames |
 | 3 | Capture + encode: `AVCaptureSession`, rear physical wide camera (`builtInWideAngleCamera`, never the virtual multi-camera), 1080p30, stabilization off. `VTCompressionSession` H.264: RealTime, `EnableLowLatencyRateControl`, AllowFrameReordering=false, keyframe every 2 s and on request, ~25 Mbps, BT.709 tags. AVCC→Annex B, SPS/PPS before every IDR, `pts_us` = capture time | phoneprobe dump plays in ffplay; `ffprobe` shows no B-frames and SPS/PPS per IDR; **on Linux: live video in Firefox** || Mac done 2026-12-08: phoneprobe 30.0 fps, IDR every 2.00 s with SPS/PPS, slices I/P only, SPS Constrained High 4.0 1920x1080 BT.709 (1/1/1) video range; an IDR decodes with VideoToolbox. Firefox pending |
 | 4 | Milestone 1 tests: sharpness vs Iriun side by side; lag via the clap test (film screen + clap with another phone, target < 150 ms) | manual, user | |
-| 5 | Orientation: landscape = 1080p full frame; portrait = 4K capture, centre 16:9 crop, scaled to 1920×1080. FORMAT + IDR on change. Tap preview = flip front/rear (remembered). Dim to black overlay after 10 s, tap wakes. Status line: "Waiting for laptop" / "Live via USB" | on Linux: rotate the phone and flip the camera while Firefox is open; the camera never drops | |
-| 6 | Backpressure: send queue > ~0.5 s of video → drop non-IDR frames until drained, then IDR | phoneprobe with a deliberately slow reader | |
+| 5 | Orientation: landscape = 1080p full frame; portrait = 4K capture, centre 16:9 crop, scaled to 1920×1080. FORMAT + IDR on change. Tap preview = flip front/rear (remembered). Dim to black overlay after 10 s, tap wakes. Status line: "Waiting for laptop" / "Live via USB" | on Linux: rotate the phone and flip the camera while Firefox is open; the camera never drops || built 2026-12-09. Checked over SSH: portrait (4K, centre crop, scaled) upright and sharp; front camera; HELLO/FORMAT carry camera + orientation; 30 fps, no problems. Pending, by hand: rotate the phone and tap-flip with Firefox open; dim after 10 s and tap to wake |
+| 6 | Backpressure: send queue > ~0.5 s of video → drop non-IDR frames until drained, then IDR | phoneprobe with a deliberately slow reader || done 2026-12-09: `phoneprobe --slow 4` (4 Mbit/s reader): lag bounded at ~1.2–1.5 s median over 40 s (without it: grew to 15 s in 25 s). Normal: frame age 60 ms capture → laptop |
 | 7 | Milestone 3 image quality: face-driven AE/AF, automatic video HDR, low light down to 24 fps (no gain boost), thermal "serious" → 720p + lower bitrate + FORMAT, recover when cool | SPEC.md milestone 3 tests | |
 
 ## Building (step 1 notes)
@@ -92,5 +92,35 @@ which bytes go out and in what order (HELLO first, FORMAT before the IDR that fo
 - AverageBitRate is a ceiling in practice: a still or dark scene came out at ~2.7 Mbps. Judge sharpness in
   step 4 before changing rate control.
 - phoneprobe also parses the SPS (profile, size, VUI colour) and slice types, so ffmpeg is not needed on the Mac.
+
+## Orientation, flip, dimming (step 5 notes)
+
+- `CameraPipeline` uses `AVCaptureDevice.RotationCoordinator` (physical orientation) and sets the video data
+  output's `videoRotationAngle`, so buffers arrive upright. Portrait: a 3840×2160 format rotated to
+  2160×3840, centre 16:9 strip (2160×1215) cut with a clean-aperture attachment and scaled to 1920×1080 by
+  `VTPixelTransferSession` (`CropSourceToCleanAperture`). Landscape: a 1920×1080 format, used whole.
+- The encoder always gets 1920×1080, so only FORMAT + a forced IDR mark a change (camera, mounting, or the
+  same mounting turned 180°).
+- Tap: when dimmed, wake; otherwise flip rear/front, remembered in `UserDefaults` ("camera").
+- Dimming: after 10 s without a touch, a black overlay and screen brightness 0; restored on tap and when the
+  app leaves the foreground.
+- Hidden debug overrides (launch arguments, not settings): `-phonecamForceOrientation portrait|landscape`, and
+  `-camera front|rear` (the remembered choice, from the argument domain). Pass them with
+  `xcrun devicectl device process launch --console --device <udid> dev.k7q2.phonecam -- -camera front`
+  (`--console` keeps the app attached; in zsh split a variable with `${=args}`).
+- Remote testing without moving the cable: with the phone on the Linux laptop, the Mac still sees it over
+  Wi-Fi ("available (paired)"): `ios/run.sh` installs and launches over the network, `devicectl` can send the
+  app to the background (launch `com.apple.Preferences`) and back, and phoneprobe runs on the laptop over SSH.
+
+## Backpressure (step 6 notes)
+
+- `Client.sendFrame` counts frames handed to the connection but not yet taken by TCP (`contentProcessed`).
+  Above 15 (0.5 s) it drops frames; once fewer than 3 are queued it asks for an IDR and sends nothing until
+  it comes. Control messages are never dropped.
+- The phone cannot see the usbmux and socket buffers downstream, and at the fixed USB bitrate one IDR is
+  150–300 KB, so a 4 Mbit/s reader still sees ~1.5 s of lag, bounded. Using the PING round trip as a second
+  signal made no difference. A truly slow link needs a lower bitrate: SPEC's adaptive Wi-Fi bitrate, after v1.
+  USB is far faster than the stream, so this never triggers there in practice.
+- `phoneprobe` reports frame age (capture → received, via the phone's PING clock) and `--slow MBPS`.
 
 Open questions to settle with the user when they come up (don't guess): none at the moment.
