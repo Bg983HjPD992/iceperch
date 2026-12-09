@@ -46,6 +46,107 @@ def nal_types(au: bytes) -> list[int]:
     return types
 
 
+class Bits:
+    """Big-endian bit reader over an H.264 RBSP (emulation-prevention bytes removed)."""
+
+    def __init__(self, nal: bytes) -> None:
+        self.data = nal.replace(b"\x00\x00\x03", b"\x00\x00")
+        self.pos = 0
+
+    def u(self, n: int) -> int:
+        v = 0
+        for _ in range(n):
+            byte = self.data[self.pos >> 3]
+            v = (v << 1) | ((byte >> (7 - (self.pos & 7))) & 1)
+            self.pos += 1
+        return v
+
+    def ue(self) -> int:
+        zeros = 0
+        while self.u(1) == 0:
+            zeros += 1
+        return (1 << zeros) - 1 + self.u(zeros)
+
+    def se(self) -> int:
+        k = self.ue()
+        return (k + 1) // 2 if k & 1 else -(k // 2)
+
+
+def split_nals(au: bytes) -> list[bytes]:
+    """NAL units (header byte first) of an Annex B access unit."""
+    out = []
+    starts = []
+    i = 0
+    while True:
+        j = au.find(b"\x00\x00\x01", i)
+        if j < 0:
+            break
+        starts.append(j + 3)
+        i = j + 3
+    for k, st in enumerate(starts):
+        end = starts[k + 1] - 3 if k + 1 < len(starts) else len(au)
+        nal = au[st:end]
+        if k + 1 < len(starts) and nal.endswith(b"\x00"):
+            nal = nal[:-1]  # 4-byte start code of the next NAL
+        out.append(nal)
+    return out
+
+
+def parse_sps(nal: bytes) -> dict:
+    """Profile, level, size and VUI colour fields from an SPS NAL (header byte included)."""
+    b = Bits(nal[1:])
+    info = {"profile": b.u(8), "constraints": b.u(8), "level": b.u(8)}
+    b.ue()  # sps id
+    if info["profile"] in (100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135):
+        if b.ue() == 3:
+            b.u(1)
+        b.ue(), b.ue(), b.u(1)
+        if b.u(1):
+            info["error"] = "scaling matrices present (not parsed)"
+            return info
+    b.ue()  # log2_max_frame_num
+    poc = b.ue()
+    if poc == 0:
+        b.ue()
+    elif poc == 1:
+        b.u(1), b.se(), b.se()
+        for _ in range(b.ue()):
+            b.se()
+    info["ref_frames"] = b.ue()
+    b.u(1)
+    w_mbs, h_units = b.ue() + 1, b.ue() + 1
+    frame_mbs_only = b.u(1)
+    if not frame_mbs_only:
+        b.u(1)
+    b.u(1)
+    crop = [0, 0, 0, 0]
+    if b.u(1):
+        crop = [b.ue(), b.ue(), b.ue(), b.ue()]
+    info["width"] = w_mbs * 16 - 2 * (crop[0] + crop[1])
+    info["height"] = h_units * 16 * (2 - frame_mbs_only) - 2 * (crop[2] + crop[3])
+    if b.u(1):  # VUI
+        if b.u(1):
+            if b.u(8) == 255:
+                b.u(16), b.u(16)
+        if b.u(1):
+            b.u(1)
+        if b.u(1):
+            b.u(3)
+            info["full_range"] = b.u(1)
+            if b.u(1):
+                info["primaries"], info["transfer"], info["matrix"] = b.u(8), b.u(8), b.u(8)
+    return info
+
+
+SLICE_TYPES = "PBIps"  # slice_type % 5: P, B, I, SP, SI
+
+
+def slice_type(nal: bytes) -> str:
+    b = Bits(nal[1:6])
+    b.ue()  # first_mb_in_slice
+    return SLICE_TYPES[b.ue() % 5]
+
+
 def open_usb(timeout: float) -> socket.socket:
     watcher = usbmux.DeviceWatcher()
     watcher.start()
@@ -138,6 +239,8 @@ def probe(args) -> int:
     first_frame_at: float | None = None
     last_frame_at: float | None = None
     closed_by_phone = False
+    sps_info: dict | None = None
+    slice_counts: dict[str, int] = {}
 
     def problem(msg: str) -> None:
         if msg not in problems:
@@ -203,6 +306,16 @@ def probe(args) -> int:
                     types = nal_types(au)
                     if not types:
                         problem("FRAME is not Annex B (no leading start code)")
+                    for nal in split_nals(au):
+                        t5 = nal[0] & 0x1F if nal else 0
+                        try:
+                            if t5 == 7 and sps_info is None:
+                                sps_info = parse_sps(nal)
+                            elif t5 in (1, 5):
+                                st = slice_type(nal)
+                                slice_counts[st] = slice_counts.get(st, 0) + 1
+                        except IndexError:
+                            problem(f"could not parse NAL type {t5}")
                     if msg.keyframe:
                         keyframes += 1
                         if not (7 in types and 8 in types and 5 in types):
@@ -254,6 +367,26 @@ def probe(args) -> int:
             problem(f"keyframe gap {max_key_gap:.2f} s (expected at most 2 s)")
         if keyframes == 0:
             problem("no keyframe (sent KEYFRAME_REQ)")
+        print("slices: " + ", ".join(f"{k} {v}" for k, v in sorted(slice_counts.items())))
+        if slice_counts.get("B"):
+            problem(f"{slice_counts['B']} B slices (PROTOCOL.md: no B-frames)")
+        if sps_info:
+            names = {66: "Baseline", 77: "Main", 100: "High"}
+            prof = names.get(sps_info["profile"], str(sps_info["profile"]))
+            if sps_info["profile"] == 100 and sps_info["constraints"] & 0x0C == 0x0C:
+                prof = "Constrained High"
+            print(f"SPS: {prof} level {sps_info['level'] / 10:g}, {sps_info.get('width')}x{sps_info.get('height')}, "
+                  f"{sps_info.get('ref_frames')} ref frame(s), full_range={sps_info.get('full_range')}, "
+                  f"primaries/transfer/matrix={sps_info.get('primaries')}/{sps_info.get('transfer')}/"
+                  f"{sps_info.get('matrix')} (1/1/1 = BT.709)")
+            if "error" in sps_info:
+                problem(f"SPS: {sps_info['error']}")
+            elif (sps_info.get("primaries"), sps_info.get("transfer"), sps_info.get("matrix")) != (1, 1, 1):
+                problem("SPS VUI colour is not tagged BT.709 (1/1/1)")
+            elif sps_info.get("full_range") != 0:
+                problem("SPS VUI is not video (limited) range")
+            if hello and (sps_info.get("width"), sps_info.get("height")) != (hello.get("width"), hello.get("height")):
+                problem(f"SPS size {sps_info.get('width')}x{sps_info.get('height')} differs from HELLO")
     else:
         print("frames: none")
     if args.out:

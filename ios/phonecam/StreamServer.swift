@@ -19,6 +19,7 @@ final class StreamServer: @unchecked Sendable {
 
     /// The HELLO/FORMAT contents, read on every new connection.
     var formatInfo: @Sendable () -> FormatInfo
+    /// Also called when a laptop connects: its first frame must be a keyframe.
     var onKeyframeRequest: @Sendable () -> Void = {}
     var onStateChange: @Sendable (State) -> Void = { _ in }
 
@@ -26,6 +27,12 @@ final class StreamServer: @unchecked Sendable {
     private var listener: NWListener?
     private var client: Client?
     private var running = false
+    private let connectedLock = NSLock()
+    private var _hasClient = false
+
+    /// Whether a laptop is connected; safe from any thread (the camera checks it per frame).
+    var hasClient: Bool { connectedLock.withLock { _hasClient } }
+    private func setHasClient(_ value: Bool) { connectedLock.withLock { _hasClient = value } }
     private var state: State = .stopped {
         didSet { if state != oldValue { let s = state; onStateChange(s) } }
     }
@@ -43,6 +50,7 @@ final class StreamServer: @unchecked Sendable {
             self.listener = nil
             self.client?.close("server stopped")
             self.client = nil
+            self.setHasClient(false)
             self.state = .stopped
         }
     }
@@ -103,6 +111,8 @@ final class StreamServer: @unchecked Sendable {
         self.client = client
         state = .connected(rttMs: nil)
         client.start(hello: Encode.json(.hello, formatInfo()))
+        setHasClient(true)
+        onKeyframeRequest()
     }
 
     // MARK: called by Client, on queue
@@ -111,6 +121,7 @@ final class StreamServer: @unchecked Sendable {
         guard which === client else { return }
         log("laptop disconnected (\(why))")
         client = nil
+        setHasClient(false)
         state = listener == nil ? .stopped : .waiting
     }
 

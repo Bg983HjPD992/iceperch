@@ -1,6 +1,6 @@
 # iOS side — implementation plan (milestone 1 phone half, then milestone 3)
 
-Status as of 2026-12-08: steps 1–2 done. The Linux side is built and waiting for a real stream (see
+Status as of 2026-12-08: steps 1–2 done; step 3 streams on the Mac, Linux/Firefox check pending. The Linux side is built and waiting for a real stream (see
 `linux/PLAN.md`). This file is the iOS counterpart of that plan; keep its Steps table current.
 
 ## What the Linux side already expects (don't re-derive; it's built and tested)
@@ -44,7 +44,7 @@ which bytes go out and in what order (HELLO first, FORMAT before the IDR that fo
 |---|------|-------|-------|
 | 1 | Xcode project in `ios/` (SwiftUI, iOS 27, one screen, bundle id to agree with the user), signs with the free Apple ID, builds and installs from the command line. Camera permission string. Screen stays on (`isIdleTimerDisabled`) | `xcodebuild` build + install onto the phone; app opens | done 2026-12-08 |
 | 2 | Stream server: `NWListener` on TCP 7341, one client (a second is closed), PROTOCOL.md framing in Swift, HELLO on connect, PING every 1 s, PONG replies, KEYFRAME_REQ hook. Swift unit tests for the framer. Plus `tools/phoneprobe` on the Mac | Swift tests; phoneprobe over USB from the Mac sees HELLO and PINGs; on Linux, `phonecam status` changes from "app is not open" to connecting / no frames || Mac done 2026-12-08 (12 Swift tests; phoneprobe: HELLO, PINGs 1.00 s apart, RTT ~2 ms, second client refused, silent laptop dropped after 4 s). Linux 2026-12-08: `phonecam status` shows the phone connected with HELLO's device/camera/size and a 1.6 ms round trip, reconnecting every ~2 s as expected with no frames |
-| 3 | Capture + encode: `AVCaptureSession`, rear physical wide camera (`builtInWideAngleCamera`, never the virtual multi-camera), 1080p30, stabilization off. `VTCompressionSession` H.264: RealTime, `EnableLowLatencyRateControl`, AllowFrameReordering=false, keyframe every 2 s and on request, ~25 Mbps, BT.709 tags. AVCC→Annex B, SPS/PPS before every IDR, `pts_us` = capture time | phoneprobe dump plays in ffplay; `ffprobe` shows no B-frames and SPS/PPS per IDR; **on Linux: live video in Firefox** | |
+| 3 | Capture + encode: `AVCaptureSession`, rear physical wide camera (`builtInWideAngleCamera`, never the virtual multi-camera), 1080p30, stabilization off. `VTCompressionSession` H.264: RealTime, `EnableLowLatencyRateControl`, AllowFrameReordering=false, keyframe every 2 s and on request, ~25 Mbps, BT.709 tags. AVCC→Annex B, SPS/PPS before every IDR, `pts_us` = capture time | phoneprobe dump plays in ffplay; `ffprobe` shows no B-frames and SPS/PPS per IDR; **on Linux: live video in Firefox** || Mac done 2026-12-08: phoneprobe 30.0 fps, IDR every 2.00 s with SPS/PPS, slices I/P only, SPS Constrained High 4.0 1920x1080 BT.709 (1/1/1) video range; an IDR decodes with VideoToolbox. Firefox pending |
 | 4 | Milestone 1 tests: sharpness vs Iriun side by side; lag via the clap test (film screen + clap with another phone, target < 150 ms) | manual, user | |
 | 5 | Orientation: landscape = 1080p full frame; portrait = 4K capture, centre 16:9 crop, scaled to 1920×1080. FORMAT + IDR on change. Tap preview = flip front/rear (remembered). Dim to black overlay after 10 s, tap wakes. Status line: "Waiting for laptop" / "Live via USB" | on Linux: rotate the phone and flip the camera while Firefox is open; the camera never drops | |
 | 6 | Backpressure: send queue > ~0.5 s of video → drop non-IDR frames until drained, then IDR | phoneprobe with a deliberately slow reader | |
@@ -77,5 +77,20 @@ which bytes go out and in what order (HELLO first, FORMAT before the IDR that fo
 - `ios/tools/phoneprobe` (Python 3.9+, uses `linux/phonecam/protocol.py` and `usbmux.py`) probes the app
   over the Mac's usbmuxd: HELLO, PING cadence, round trip, second-client refusal, and from step 3 the frames
   (Annex B, SPS/PPS before each IDR, keyframe gap, fps, Mbps; `-o out.h264` for ffplay/ffprobe).
+
+## Capture + encode (step 3 notes)
+
+- `CameraPipeline`: `builtInWideAngleCamera` (rear), `.inputPriority` with a 1920×1080 420v format at a fixed
+  30 fps (non-binned preferred), `automaticallyConfiguresCaptureDeviceForWideColor = false` and
+  `activeColorSpace = .sRGB` so frames are BT.709, stabilization off, no mirroring. Sensor orientation
+  (landscape) for now; rotation is step 5.
+- `VideoEncoder`: VideoToolbox with `EnableLowLatencyRateControl`, Constrained High (supported by low-latency
+  mode, no B-frames), RealTime, no reordering, `MaxKeyFrameInterval` 60 / 2 s, AverageBitRate 25 Mbps,
+  BT.709 tags, `ForceKeyFrame` on request. AVCC → Annex B with SPS/PPS before each IDR is
+  `AnnexB.fromAVCC` in PhonecamKit (tested). `pts_us` = the sample's host-clock time.
+- Frames are encoded only while a laptop is connected; each connection starts with a forced IDR.
+- AverageBitRate is a ceiling in practice: a still or dark scene came out at ~2.7 Mbps. Judge sharpness in
+  step 4 before changing rate control.
+- phoneprobe also parses the SPS (profile, size, VUI colour) and slice types, so ffmpeg is not needed on the Mac.
 
 Open questions to settle with the user when they come up (don't guess): none at the moment.
