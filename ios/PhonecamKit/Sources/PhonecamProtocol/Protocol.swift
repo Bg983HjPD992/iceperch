@@ -1,0 +1,187 @@
+// Wire format from PROTOCOL.md (v1). Mirrors linux/phonecam/protocol.py.
+//
+// Every message: magic "PC" | type u8 | flags u8 | length u32 BE | payload.
+
+import Foundation
+
+public enum Wire {
+    public static let magic: [UInt8] = [0x50, 0x43]  // "PC"
+    public static let headerSize = 8
+    public static let maxPayload = 16 * 1024 * 1024
+    public static let port: UInt16 = 7341
+    public static let protoVersion = 1
+    public static let flagKeyframe: UInt8 = 0x01
+}
+
+public enum MessageType: UInt8, Sendable {
+    case hello = 0x01
+    case frame = 0x02
+    case format = 0x03
+    case keyframeRequest = 0x10
+    case ping = 0x20
+    case pong = 0x21
+}
+
+public struct Message: Equatable, Sendable {
+    /// Raw type byte: unknown types are passed through so callers can skip them (PROTOCOL.md).
+    public var type: UInt8
+    public var flags: UInt8
+    public var payload: Data
+
+    public init(type: UInt8, flags: UInt8 = 0, payload: Data = Data()) {
+        self.type = type
+        self.flags = flags
+        self.payload = payload
+    }
+
+    public var knownType: MessageType? { MessageType(rawValue: type) }
+    public var isKeyframe: Bool { flags & Wire.flagKeyframe != 0 }
+}
+
+public enum ProtocolError: Error, Equatable {
+    /// Bad magic or oversize length: the connection must be closed.
+    case badMagic
+    case payloadTooLarge(Int)
+    case payloadTooShort
+}
+
+// MARK: - Encoding
+
+public enum Encode {
+    public static func message(_ type: MessageType, flags: UInt8 = 0, payload: Data = Data()) -> Data {
+        precondition(payload.count <= Wire.maxPayload, "payload too large: \(payload.count)")
+        var out = Data(capacity: Wire.headerSize + payload.count)
+        out.append(contentsOf: Wire.magic)
+        out.append(type.rawValue)
+        out.append(flags)
+        out.appendBigEndian(UInt32(payload.count))
+        out.append(payload)
+        return out
+    }
+
+    public static func json(_ type: MessageType, _ info: FormatInfo) -> Data {
+        message(type, payload: info.jsonData())
+    }
+
+    /// FRAME: u64 BE pts_us + one H.264 access unit in Annex B. Built in one buffer (no payload copy).
+    public static func frame(ptsUs: UInt64, accessUnit: Data, keyframe: Bool) -> Data {
+        let length = 8 + accessUnit.count
+        precondition(length <= Wire.maxPayload, "frame too large: \(length)")
+        var out = Data(capacity: Wire.headerSize + length)
+        out.append(contentsOf: Wire.magic)
+        out.append(MessageType.frame.rawValue)
+        out.append(keyframe ? Wire.flagKeyframe : 0)
+        out.appendBigEndian(UInt32(length))
+        out.appendBigEndian(ptsUs)
+        out.append(accessUnit)
+        return out
+    }
+
+    public static func ping(_ timestampUs: UInt64) -> Data {
+        var payload = Data(capacity: 8)
+        payload.appendBigEndian(timestampUs)
+        return message(.ping, payload: payload)
+    }
+
+    /// PONG echoes the PING payload unchanged.
+    public static func pong(echo payload: Data) -> Data {
+        message(.pong, payload: payload)
+    }
+}
+
+// MARK: - Decoding
+
+public enum Decode {
+    public static func u64(_ payload: Data) throws -> UInt64 {
+        guard payload.count >= 8 else { throw ProtocolError.payloadTooShort }
+        return payload.readBigEndianU64(at: payload.startIndex)
+    }
+}
+
+/// Incremental parser. Feed it whatever the socket delivered; take complete messages out.
+/// Partial messages stay buffered. After a ProtocolError the stream is unusable: close it.
+public struct MessageReader: Sendable {
+    private var buffer = Data()
+
+    public init() {}
+
+    public var buffered: Int { buffer.count }
+
+    public mutating func feed(_ data: Data) {
+        buffer.append(data)
+    }
+
+    /// The next complete message, or nil if more bytes are needed.
+    public mutating func next() throws -> Message? {
+        guard buffer.count >= Wire.headerSize else { return nil }
+        let base = buffer.startIndex
+        guard buffer[base] == Wire.magic[0], buffer[base + 1] == Wire.magic[1] else {
+            throw ProtocolError.badMagic
+        }
+        let length = Int(buffer.readBigEndianU32(at: base + 4))
+        guard length <= Wire.maxPayload else { throw ProtocolError.payloadTooLarge(length) }
+        let end = base + Wire.headerSize + length
+        guard buffer.endIndex >= end else { return nil }
+        let message = Message(type: buffer[base + 2], flags: buffer[base + 3],
+                              payload: Data(buffer[(base + Wire.headerSize)..<end]))
+        buffer = end == buffer.endIndex ? Data() : Data(buffer[end...])
+        return message
+    }
+
+    /// All complete messages currently buffered.
+    public mutating func drain() throws -> [Message] {
+        var out: [Message] = []
+        while let message = try next() { out.append(message) }
+        return out
+    }
+}
+
+// MARK: - HELLO / FORMAT
+
+/// HELLO and FORMAT payload. Field names are the JSON keys in PROTOCOL.md.
+public struct FormatInfo: Codable, Equatable, Sendable {
+    public var proto: Int = Wire.protoVersion
+    public var app: String
+    public var device: String
+    public var camera: String        // "rear" | "front"
+    public var orientation: String   // "portrait" | "landscape"
+    public var width: Int
+    public var height: Int
+    public var fps: Int
+    public var codec: String = "h264"
+    public var bitrate: Int
+
+    public init(app: String, device: String, camera: String, orientation: String,
+                width: Int, height: Int, fps: Int, bitrate: Int) {
+        self.app = app
+        self.device = device
+        self.camera = camera
+        self.orientation = orientation
+        self.width = width
+        self.height = height
+        self.fps = fps
+        self.bitrate = bitrate
+    }
+
+    public func jsonData() -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return (try? encoder.encode(self)) ?? Data("{}".utf8)
+    }
+}
+
+// MARK: - Big-endian helpers
+
+extension Data {
+    mutating func appendBigEndian<T: FixedWidthInteger>(_ value: T) {
+        Swift.withUnsafeBytes(of: value.bigEndian) { append(contentsOf: $0) }
+    }
+
+    func readBigEndianU32(at index: Index) -> UInt32 {
+        (0..<4).reduce(UInt32(0)) { $0 << 8 | UInt32(self[index + $1]) }
+    }
+
+    func readBigEndianU64(at index: Index) -> UInt64 {
+        (0..<8).reduce(UInt64(0)) { $0 << 8 | UInt64(self[index + $1]) }
+    }
+}

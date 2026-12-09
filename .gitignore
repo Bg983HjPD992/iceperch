@@ -6,3 +6,5 @@ ios/**/DerivedData/
 *.xcuserstate
 .DS_Store
 ios/.team
+ios/PhonecamKit/.build/
+ios/PhonecamKit/.swiftpm/

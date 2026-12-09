@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+"""phoneprobe: connect to the phonecam app like the laptop does, check the stream against PROTOCOL.md.
+
+Runs on the Mac (or Linux) with the iPhone plugged in: it reaches port 7341 on the phone through the
+system usbmuxd, using the Linux service's own stdlib modules (linux/phonecam/protocol.py, usbmux.py).
+
+  phoneprobe                     5 s probe over USB: HELLO, PINGs, round trip, frames, keyframes
+  phoneprobe -t 20 -o out.h264   20 s, and write the video (from the first keyframe) for ffplay/ffprobe
+  phoneprobe --second-client     also check that a second connection is refused while the first is open
+  phoneprobe --connect tcp://127.0.0.1:7341   probe a TCP address instead (e.g. linux/tools/fakephone)
+
+Like the laptop it sends KEYFRAME_REQ after HELLO, PINGs every 1 s and answers PINGs with PONG.
+Exit status 0 = no protocol problems found, 1 = problems (listed), 2 = could not connect.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import socket
+import sys
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "linux"))
+
+from phonecam import protocol as P  # noqa: E402
+from phonecam import usbmux  # noqa: E402
+
+NAL_NAMES = {1: "slice", 5: "IDR", 6: "SEI", 7: "SPS", 8: "PPS", 9: "AUD"}
+
+
+def nal_types(au: bytes) -> list[int]:
+    """NAL unit types in an Annex B access unit, or [] if it does not start with a start code."""
+    if not (au.startswith(b"\x00\x00\x01") or au.startswith(b"\x00\x00\x00\x01")):
+        return []
+    types = []
+    i = 0
+    n = len(au)
+    while True:
+        j = au.find(b"\x00\x00\x01", i)
+        if j < 0 or j + 3 >= n:
+            break
+        types.append(au[j + 3] & 0x1F)
+        i = j + 3
+    return types
+
+
+def open_usb(timeout: float) -> socket.socket:
+    watcher = usbmux.DeviceWatcher()
+    watcher.start()
+    deadline = time.monotonic() + timeout
+    dev = None
+    while time.monotonic() < deadline:
+        dev = watcher.newest()
+        if dev:
+            break
+        time.sleep(0.1)
+    watcher.stop()
+    if dev is None:
+        raise SystemExit_(2, "no iPhone on USB (is it plugged in and trusted?)")
+    try:
+        sock = usbmux.connect_device(dev.device_id, P.DEFAULT_PORT)
+    except usbmux.UsbmuxError as e:
+        if e.number == usbmux.RESULT_CONNREFUSED:
+            raise SystemExit_(2, f"iPhone {dev.serial} found, but nothing listens on {P.DEFAULT_PORT}: "
+                                 "is the phonecam app open and in the foreground?")
+        raise SystemExit_(2, f"usbmuxd connect failed: {e}")
+    print(f"connected over USB to {dev.serial}, port {P.DEFAULT_PORT}")
+    return sock
+
+
+def open_tcp(url: str) -> socket.socket:
+    hostport = url.split("://", 1)[-1]
+    host, _, port = hostport.rpartition(":")
+    try:
+        sock = socket.create_connection((host or "127.0.0.1", int(port)), timeout=3)
+    except OSError as e:
+        raise SystemExit_(2, f"connect {hostport}: {e}")
+    sock.settimeout(None)
+    print(f"connected to {hostport}")
+    return sock
+
+
+class SystemExit_(Exception):
+    def __init__(self, code: int, msg: str) -> None:
+        super().__init__(msg)
+        self.code = code
+
+
+def connect(args) -> socket.socket:
+    if not args.connect:
+        return open_usb(3.0)  # a Unix socket tunnel: no TCP options
+    sock = open_tcp(args.connect)
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    return sock
+
+
+def check_second_client(args) -> str | None:
+    """With the first connection open, a second must be closed by the phone. Returns a problem or None."""
+    try:
+        sock = connect(args)
+    except SystemExit_ as e:
+        return None if "nothing listens" in str(e) else f"second client: {e}"
+    sock.settimeout(2.0)
+    try:
+        data = sock.recv(65536)
+    except socket.timeout:
+        return "second client was not closed within 2 s (PROTOCOL.md: one client at a time)"
+    except OSError:
+        data = b""
+    finally:
+        sock.close()
+    if data:
+        return f"second client received {len(data)} bytes instead of being closed"
+    print("second client: closed by the phone, as expected")
+    return None
+
+
+def probe(args) -> int:
+    problems: list[str] = []
+    sock = connect(args)
+    sock.settimeout(0.1)
+    reader = P.MessageReader()
+    out = open(args.out, "wb") if args.out else None
+
+    start = time.monotonic()
+    first = True
+    hello: dict | None = None
+    pings_from_phone: list[float] = []
+    rtts_ms: list[float] = []
+    frames = keyframes = gated = 0
+    nbytes = 0
+    last_key_at: float | None = None
+    max_key_gap = 0.0
+    last_ping_sent = 0.0
+    second_checked = not args.second_client
+    first_frame_at: float | None = None
+    last_frame_at: float | None = None
+    closed_by_phone = False
+
+    def problem(msg: str) -> None:
+        if msg not in problems:
+            problems.append(msg)
+            print(f"PROBLEM: {msg}")
+
+    while time.monotonic() - start < args.seconds:
+        now = time.monotonic()
+        if hello is not None and now - last_ping_sent >= 1.0:
+            sock.sendall(P.pack_ping())
+            last_ping_sent = now
+        if not second_checked and hello is not None and now - start > 1.0:
+            second_checked = True
+            p = check_second_client(args)
+            if p:
+                problem(p)
+        try:
+            data = sock.recv(256 * 1024)
+        except socket.timeout:
+            continue
+        except OSError as e:
+            problem(f"connection error: {e}")
+            break
+        if not data:
+            closed_by_phone = True
+            print("phone closed the connection")
+            break
+        reader.feed(data)
+        try:
+            for msg in reader:
+                t = time.monotonic() - start
+                if first:
+                    first = False
+                    if msg.type != P.MsgType.HELLO:
+                        problem(f"first message is type 0x{msg.type:02x}, not HELLO")
+                if msg.type in (P.MsgType.HELLO, P.MsgType.FORMAT):
+                    info = P.parse_json(msg.payload)
+                    name = "HELLO" if msg.type == P.MsgType.HELLO else "FORMAT"
+                    print(f"{t:6.2f}s {name} {json.dumps(info)}")
+                    if msg.type == P.MsgType.HELLO:
+                        hello = info
+                        for key in ("proto", "app", "device", "camera", "orientation", "width", "height",
+                                    "fps", "codec", "bitrate"):
+                            if key not in info:
+                                problem(f"HELLO lacks '{key}'")
+                        if info.get("proto") != P.PROTO_VERSION:
+                            problem(f"HELLO proto {info.get('proto')} != {P.PROTO_VERSION}")
+                    sock.sendall(P.pack(P.MsgType.KEYFRAME_REQ))  # what the laptop does
+                    gated = 0
+                    print(f"{t:6.2f}s -> KEYFRAME_REQ")
+                elif msg.type == P.MsgType.PING:
+                    pings_from_phone.append(t)
+                    sock.sendall(P.pack(P.MsgType.PONG, msg.payload))
+                elif msg.type == P.MsgType.PONG:
+                    rtts_ms.append((P.monotonic_us() - P.unpack_u64(msg.payload)) / 1000)
+                elif msg.type == P.MsgType.FRAME:
+                    pts, au = P.unpack_frame(msg.payload)
+                    au = bytes(au)
+                    frames += 1
+                    nbytes += len(msg.payload)
+                    first_frame_at = first_frame_at if first_frame_at is not None else t
+                    last_frame_at = t
+                    types = nal_types(au)
+                    if not types:
+                        problem("FRAME is not Annex B (no leading start code)")
+                    if msg.keyframe:
+                        keyframes += 1
+                        if not (7 in types and 8 in types and 5 in types):
+                            problem(f"keyframe lacks SPS/PPS/IDR: NALs {[NAL_NAMES.get(x, x) for x in types]}")
+                        elif not (types.index(7) < types.index(5) and types.index(8) < types.index(5)):
+                            problem("SPS/PPS do not come before the IDR slice")
+                        if last_key_at is not None:
+                            max_key_gap = max(max_key_gap, t - last_key_at)
+                        last_key_at = t
+                    elif 5 in types:
+                        problem("IDR slice in a FRAME without the keyframe flag")
+                    if msg.keyframe or gated:
+                        gated += 1
+                        if out:
+                            out.write(au)
+                else:
+                    print(f"{t:6.2f}s unknown type 0x{msg.type:02x} ({len(msg.payload)} bytes), skipped")
+        except P.ProtocolError as e:
+            problem(f"protocol error: {e}")
+            break
+
+    sock.close()
+    if out:
+        out.close()
+
+    elapsed = time.monotonic() - start
+    print("\n--- summary ---")
+    if hello is None:
+        problem("no HELLO received")
+    gaps = [b - a for a, b in zip(pings_from_phone, pings_from_phone[1:])]
+    print(f"PINGs from phone: {len(pings_from_phone)}"
+          + (f", interval {min(gaps):.2f}-{max(gaps):.2f} s" if gaps else ""))
+    if not closed_by_phone and elapsed > 2.5:
+        if not pings_from_phone:
+            problem("no PING from the phone (expected every 1 s)")
+        elif gaps and max(gaps) > 1.5:
+            problem(f"PING gap of {max(gaps):.2f} s (expected 1 s)")
+    if rtts_ms:
+        print(f"round trip: median {sorted(rtts_ms)[len(rtts_ms) // 2]:.1f} ms, max {max(rtts_ms):.1f} ms "
+              f"({len(rtts_ms)} PONGs)")
+    elif elapsed > 2.5 and not closed_by_phone:
+        problem("no PONG for our PINGs")
+    if frames:
+        span = (last_frame_at or 0) - (first_frame_at or 0)
+        fps = (frames - 1) / span if span > 0 else 0.0
+        print(f"frames: {frames} ({keyframes} keyframes), {fps:.1f} fps, "
+              f"{nbytes * 8 / max(span, 1e-3) / 1e6:.1f} Mbps, longest keyframe gap {max_key_gap:.2f} s")
+        if max_key_gap > 2.5:
+            problem(f"keyframe gap {max_key_gap:.2f} s (expected at most 2 s)")
+        if keyframes == 0:
+            problem("no keyframe (sent KEYFRAME_REQ)")
+    else:
+        print("frames: none")
+    if args.out:
+        print(f"wrote {args.out} (from the first keyframe): ffplay {args.out}")
+    if problems:
+        print(f"{len(problems)} problem(s)")
+        return 1
+    print("no problems")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("-t", "--seconds", type=float, default=5.0, help="how long to probe (default 5)")
+    ap.add_argument("-o", "--out", help="write the H.264 stream (Annex B) here")
+    ap.add_argument("--second-client", action="store_true", help="check a second connection is refused")
+    ap.add_argument("--connect", metavar="tcp://HOST:PORT", help="TCP instead of USB")
+    args = ap.parse_args()
+    try:
+        return probe(args)
+    except SystemExit_ as e:
+        print(e, file=sys.stderr)
+        return e.code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

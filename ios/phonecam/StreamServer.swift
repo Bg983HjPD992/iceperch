@@ -1,0 +1,231 @@
+import Foundation
+import Network
+import PhonecamProtocol
+
+/// The phone side of PROTOCOL.md: a TCP server on port 7341 that serves one laptop at a time.
+///
+/// It listens on the loopback interface only. usbmuxd delivers the laptop's USB connection to the
+/// phone's loopback, so that is all v1 needs, and it keeps the unencrypted stream (and the Local Network
+/// prompt) off Wi-Fi until the pairing/encryption layer from SPEC.md exists.
+///
+/// All state lives on `queue`; the public methods may be called from any thread.
+final class StreamServer: @unchecked Sendable {
+    enum State: Equatable, Sendable {
+        case stopped
+        case waiting                 // listening, no laptop
+        case connected(rttMs: Double?)
+        case failed(String)          // listener could not start; retrying
+    }
+
+    /// The HELLO/FORMAT contents, read on every new connection.
+    var formatInfo: @Sendable () -> FormatInfo
+    var onKeyframeRequest: @Sendable () -> Void = {}
+    var onStateChange: @Sendable (State) -> Void = { _ in }
+
+    private let queue = DispatchQueue(label: "phonecam.server", qos: .userInteractive)
+    private var listener: NWListener?
+    private var client: Client?
+    private var running = false
+    private var state: State = .stopped {
+        didSet { if state != oldValue { let s = state; onStateChange(s) } }
+    }
+
+    init(formatInfo: @escaping @Sendable () -> FormatInfo) {
+        self.formatInfo = formatInfo
+    }
+
+    func start() { queue.async { self.running = true; self.startListener() } }
+
+    func stop() {
+        queue.async {
+            self.running = false
+            self.listener?.cancel()
+            self.listener = nil
+            self.client?.close("server stopped")
+            self.client = nil
+            self.state = .stopped
+        }
+    }
+
+    /// Queue a message for the connected laptop, if any (FRAME and FORMAT, from step 3).
+    func send(_ data: Data) { queue.async { self.client?.send(data) } }
+
+    // MARK: listener
+
+    private func startListener() {
+        guard running, listener == nil else { return }
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
+        let params = NWParameters(tls: nil, tcp: tcp)
+        params.requiredInterfaceType = .loopback
+        params.allowLocalEndpointReuse = true
+        do {
+            let listener = try NWListener(using: params, on: NWEndpoint.Port(rawValue: Wire.port)!)
+            listener.stateUpdateHandler = { [weak self] in self?.listenerState($0, listener) }
+            listener.newConnectionHandler = { [weak self] in self?.accept($0) }
+            listener.start(queue: queue)
+            self.listener = listener
+        } catch {
+            retryListener("listener: \(error)")
+        }
+    }
+
+    private func listenerState(_ newState: NWListener.State, _ which: NWListener) {
+        guard which === listener else { return }
+        switch newState {
+        case .ready:
+            log("listening on loopback port \(Wire.port)")
+            if client == nil { state = .waiting }
+        case .failed(let error):
+            which.cancel()
+            listener = nil
+            retryListener("listener failed: \(error)")
+        default:
+            break
+        }
+    }
+
+    private func retryListener(_ why: String) {
+        log(why)
+        state = .failed(why)
+        queue.asyncAfter(deadline: .now() + 1) { self.startListener() }
+    }
+
+    private func accept(_ connection: NWConnection) {
+        if client != nil {
+            log("second laptop \(connection.endpoint) refused (one client at a time)")
+            connection.start(queue: queue)
+            connection.cancel()
+            return
+        }
+        log("laptop \(connection.endpoint) connected")
+        let client = Client(connection: connection, queue: queue, server: self)
+        self.client = client
+        state = .connected(rttMs: nil)
+        client.start(hello: Encode.json(.hello, formatInfo()))
+    }
+
+    // MARK: called by Client, on queue
+
+    fileprivate func clientClosed(_ which: Client, _ why: String) {
+        guard which === client else { return }
+        log("laptop disconnected (\(why))")
+        client = nil
+        state = listener == nil ? .stopped : .waiting
+    }
+
+    fileprivate func clientRTT(_ which: Client, _ rttMs: Double) {
+        guard which === client else { return }
+        state = .connected(rttMs: rttMs)
+    }
+
+    fileprivate func clientWantsKeyframe() { onKeyframeRequest() }
+
+    fileprivate func log(_ message: String) { NSLog("phonecam: %@", message) }
+}
+
+/// One connected laptop: HELLO first, PING every 1 s, PONG replies, KEYFRAME_REQ hook.
+/// Confined to the server queue, like StreamServer.
+private final class Client: @unchecked Sendable {
+    /// The laptop PINGs every 1 s; this long without any message means it is gone (e.g. the cable was
+    /// pulled without a clean close), and the slot is freed so the next connection is not refused.
+    static let silenceTimeout: TimeInterval = 4
+
+    private let connection: NWConnection
+    private let queue: DispatchQueue
+    private weak var server: StreamServer?
+    private var reader = MessageReader()
+    private var pingTimer: DispatchSourceTimer?
+    private var lastHeard = Date()
+    private var closed = false
+
+    init(connection: NWConnection, queue: DispatchQueue, server: StreamServer) {
+        self.connection = connection
+        self.queue = queue
+        self.server = server
+    }
+
+    func start(hello: Data) {
+        connection.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .failed(let error): self?.close("failed: \(error)")
+            case .cancelled: self?.close("cancelled")
+            default: break
+            }
+        }
+        connection.start(queue: queue)
+        send(hello)  // always the first message (PROTOCOL.md)
+        receive()
+
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 1, repeating: 1)  // first PING after 1 s, like fakephone
+        timer.setEventHandler { [weak self] in self?.tick() }
+        timer.resume()
+        pingTimer = timer
+    }
+
+    func send(_ data: Data) {
+        guard !closed else { return }
+        connection.send(content: data, completion: .contentProcessed { [weak self] error in
+            if let error { self?.close("send failed: \(error)") }
+        })
+    }
+
+    func close(_ why: String) {
+        guard !closed else { return }
+        closed = true
+        pingTimer?.cancel()
+        pingTimer = nil
+        connection.cancel()
+        server?.clientClosed(self, why)
+    }
+
+    private func tick() {
+        if Date().timeIntervalSince(lastHeard) > Self.silenceTimeout {
+            close("no message from the laptop for \(Int(Self.silenceTimeout)) s")
+            return
+        }
+        send(Encode.ping(Clock.nowUs()))
+    }
+
+    private func receive() {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [weak self] data, _, isComplete, error in
+            guard let self, !self.closed else { return }
+            if let data, !data.isEmpty {
+                self.lastHeard = Date()
+                self.reader.feed(data)
+                do {
+                    while let message = try self.reader.next() { self.handle(message) }
+                } catch {
+                    self.close("protocol error: \(error)")
+                    return
+                }
+            }
+            if let error { self.close("receive failed: \(error)"); return }
+            if isComplete { self.close("laptop closed the connection"); return }
+            self.receive()
+        }
+    }
+
+    private func handle(_ message: Message) {
+        switch message.knownType {
+        case .keyframeRequest:
+            server?.clientWantsKeyframe()
+        case .ping:
+            send(Encode.pong(echo: message.payload))
+        case .pong:
+            if let sent = try? Decode.u64(message.payload) {
+                let now = Clock.nowUs()
+                if now >= sent { server?.clientRTT(self, Double(now - sent) / 1000) }
+            }
+        default:
+            break  // HELLO/FRAME/FORMAT are phone → laptop; unknown types are skipped
+        }
+    }
+}
+
+enum Clock {
+    /// Microseconds on the phone's monotonic clock: the same clock (mach host time) that stamps
+    /// camera sample buffers, so PING times and FRAME pts_us are comparable.
+    static func nowUs() -> UInt64 { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000 }
+}
