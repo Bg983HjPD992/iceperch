@@ -1,6 +1,6 @@
 # iOS side — implementation plan (milestone 1 phone half, then milestone 3)
 
-Status as of 2026-12-07: not started. The Linux side is built and waiting for a real stream (see
+Status as of 2026-12-08: step 1 done (project builds, installs and opens on the 14 Pro from the command line). The Linux side is built and waiting for a real stream (see
 `linux/PLAN.md`). This file is the iOS counterpart of that plan; keep its Steps table current.
 
 ## What the Linux side already expects (don't re-derive; it's built and tested)
@@ -42,7 +42,7 @@ which bytes go out and in what order (HELLO first, FORMAT before the IDR that fo
 
 | # | Step | Check | State |
 |---|------|-------|-------|
-| 1 | Xcode project in `ios/` (SwiftUI, iOS 27, one screen, bundle id to agree with the user), signs with the free Apple ID, builds and installs from the command line. Camera permission string. Screen stays on (`isIdleTimerDisabled`) | `xcodebuild` build + install onto the phone; app opens | |
+| 1 | Xcode project in `ios/` (SwiftUI, iOS 27, one screen, bundle id to agree with the user), signs with the free Apple ID, builds and installs from the command line. Camera permission string. Screen stays on (`isIdleTimerDisabled`) | `xcodebuild` build + install onto the phone; app opens | done 2026-12-08 |
 | 2 | Stream server: `NWListener` on TCP 7341, one client (a second is closed), PROTOCOL.md framing in Swift, HELLO on connect, PING every 1 s, PONG replies, KEYFRAME_REQ hook. Swift unit tests for the framer. Plus `tools/phoneprobe` on the Mac | Swift tests; phoneprobe over USB from the Mac sees HELLO and PINGs; on Linux, `phonecam status` changes from "app is not open" to connecting / no frames | |
 | 3 | Capture + encode: `AVCaptureSession`, rear physical wide camera (`builtInWideAngleCamera`, never the virtual multi-camera), 1080p30, stabilization off. `VTCompressionSession` H.264: RealTime, `EnableLowLatencyRateControl`, AllowFrameReordering=false, keyframe every 2 s and on request, ~25 Mbps, BT.709 tags. AVCC→Annex B, SPS/PPS before every IDR, `pts_us` = capture time | phoneprobe dump plays in ffplay; `ffprobe` shows no B-frames and SPS/PPS per IDR; **on Linux: live video in Firefox** | |
 | 4 | Milestone 1 tests: sharpness vs Iriun side by side; lag via the clap test (film screen + clap with another phone, target < 150 ms) | manual, user | |
@@ -50,8 +50,20 @@ which bytes go out and in what order (HELLO first, FORMAT before the IDR that fo
 | 6 | Backpressure: send queue > ~0.5 s of video → drop non-IDR frames until drained, then IDR | phoneprobe with a deliberately slow reader | |
 | 7 | Milestone 3 image quality: face-driven AE/AF, automatic video HDR, low light down to 24 fps (no gain boost), thermal "serious" → 720p + lower bitrate + FORMAT, recover when cool | SPEC.md milestone 3 tests | |
 
+## Building (step 1 notes)
+
+- Bundle id **`dev.k7q2.phonecam`** (deliberately anonymous; agreed with the user). Display name "phonecam".
+- `ios/run.sh` builds for the plugged-in phone, installs and launches; `ios/run.sh build` builds only.
+  It reads the signing team id from `ios/.team` (git-ignored, one line): the free personal team is tied to
+  the user's Apple ID, so it stays out of the repo, which will be public.
+- Build for the device (`-destination id=<udid>`), not `generic/platform=iOS`: with a free team only a
+  device build registers the phone and gets a provisioning profile.
+- Free signing, first time per Apple ID: the phone has to trust the developer certificate (Settings → General →
+  VPN & Device Management) before the app will launch. Developer Mode must be on.
+- The project uses Xcode's synchronized folder group: Swift files added under `ios/phonecam/` build without
+  project edits.
+
 Open questions to settle with the user when they come up (don't guess):
 
-- Bundle id / team: free Apple ID personal team; ask for a reverse-DNS prefix.
 - Does iOS show a Local Network prompt for a listener that is only reached over usbmuxd? If it does, add
   `NSLocalNetworkUsageDescription` (SPEC.md already lists local network access for later Wi-Fi).

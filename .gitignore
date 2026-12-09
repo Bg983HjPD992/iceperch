@@ -5,3 +5,4 @@ ios/**/xcuserdata/
 ios/**/DerivedData/
 *.xcuserstate
 .DS_Store
+ios/.team
