@@ -5,7 +5,7 @@ import VideoToolbox
 /// Camera capture (ios/PLAN.md steps 3 and 5): a physical wide-angle camera (rear by default, front on
 /// tap; never the virtual multi-lens device), stabilization off, BT.709 video-range frames, no mirroring.
 ///
-/// Output is always 1920×1080 landscape, upright:
+/// Output is 1920×1080 landscape, upright (1280×720 while the phone is hot):
 /// - phone in landscape: a 1920×1080 capture format, used whole (rotated 0° or 180° to stay upright);
 /// - phone in portrait: a 3840×2160 format rotated upright (2160×3840), the centre 16:9 strip
 ///   (2160×1215) cut out and scaled to 1920×1080.
@@ -17,13 +17,20 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
     struct State: Equatable, Sendable {
         var camera: Position
         var orientation: Mounting
+        /// Heat step-down (SPEC.md "Phone getting hot"): frames are scaled to 1280×720.
+        var hot = false
+
+        var width: Int32 { hot ? 1280 : CameraPipeline.width }
+        var height: Int32 { hot ? 720 : CameraPipeline.height }
     }
 
     static let width: Int32 = 1920
     static let height: Int32 = 1080
     static let fps: Int32 = 30
+    /// In dim light exposure may stretch to 1/24 s instead of raising sensor gain (SPEC.md "Dim room").
+    static let minFps: Int32 = 24
 
-    /// Every frame, upright 1920×1080, on the capture queue. `changed` is true for the first frame after a
+    /// Every frame, upright at `state.width`×`state.height`, on the capture queue. `changed` is true for the first frame after a
     /// camera or orientation change: send FORMAT and force a keyframe with it.
     var onFrame: @Sendable (_ pixels: CVPixelBuffer, _ pts: CMTime, _ state: State, _ changed: Bool) -> Void = { _, _, _, _ in }
 
@@ -46,6 +53,7 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
     private var cropToPortraitStrip = false
     private var transfer: VTPixelTransferSession?
     private var pool: CVPixelBufferPool?
+    private var poolSize: (Int32, Int32) = (0, 0)
 
     private static let cameraKey = "camera"
     /// Hidden debug override (launch argument `-phonecamForceOrientation portrait|landscape`).
@@ -86,6 +94,15 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
             let next: Position = self.state.camera == .rear ? .front : .rear
             UserDefaults.standard.set(next.rawValue, forKey: Self.cameraKey)
             self.apply(camera: next, orientation: self.state.orientation)
+        }
+    }
+
+    /// Heat step-down on/off. Takes effect on the next frame, which carries `changed`.
+    func setHot(_ hot: Bool) {
+        lock.withLock {
+            guard _state.hot != hot else { return }
+            _state.hot = hot
+            _changed = true
         }
     }
 
@@ -139,9 +156,10 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
             try device.lockForConfiguration()
             device.activeFormat = format
             if format.supportedColorSpaces.contains(.sRGB) { device.activeColorSpace = .sRGB }
-            let frame = CMTime(value: 1, timescale: Self.fps)
-            device.activeVideoMinFrameDuration = frame
-            device.activeVideoMaxFrameDuration = frame
+            device.activeVideoMinFrameDuration = CMTime(value: 1, timescale: Self.fps)
+            device.activeVideoMaxFrameDuration = Self.supports(format, fps: Self.minFps)
+                ? CMTime(value: 1, timescale: Self.minFps) : CMTime(value: 1, timescale: Self.fps)
+            Self.tuneImageQuality(device, format: format)
             device.unlockForConfiguration()
         } catch {
             NSLog("phonecam: lockForConfiguration failed: %@", String(describing: error))
@@ -159,12 +177,39 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         }
 
         lock.withLock {
-            _state = State(camera: camera, orientation: orientation)
+            _state = State(camera: camera, orientation: orientation, hot: _state.hot)
             cropToPortraitStrip = orientation == .portrait
             _changed = true
         }
         NSLog("phonecam: %@ camera, %@, format %@", camera.rawValue, orientation.rawValue, format.description)
         return true
+    }
+
+    /// SPEC.md "Automatic image quality": let Apple's processing work, steered toward faces.
+    /// Called with the device locked.
+    private static func tuneImageQuality(_ device: AVCaptureDevice, format: AVCaptureDevice.Format) {
+        if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
+        if device.isExposureModeSupported(.continuousAutoExposure) { device.exposureMode = .continuousAutoExposure }
+        if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) {
+            device.whiteBalanceMode = .continuousAutoWhiteBalance
+        }
+        // Face in frame -> exposure and focus follow the face (the system default; made explicit).
+        device.automaticallyAdjustsFaceDrivenAutoExposureEnabled = true
+        device.automaticallyAdjustsFaceDrivenAutoFocusEnabled = true
+        // Window behind you -> video HDR, wherever this format supports it. Output stays SDR BT.709.
+        if format.isVideoHDRSupported {
+            device.automaticallyAdjustsVideoHDREnabled = false
+            device.isVideoHDREnabled = true
+        }
+        // Dim room -> longer exposure (down to 24 fps above), not the gain-raising low-light boost.
+        if device.isLowLightBoostSupported { device.automaticallyEnablesLowLightBoostWhenAvailable = false }
+        NSLog("phonecam: image: video HDR %@, frame rate %d-%d fps",
+              format.isVideoHDRSupported ? "on" : "unsupported",
+              device.activeVideoMaxFrameDuration.timescale, device.activeVideoMinFrameDuration.timescale)
+    }
+
+    private static func supports(_ format: AVCaptureDevice.Format, fps: Int32) -> Bool {
+        format.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= Double(fps) && Double(fps) <= $0.maxFrameRate }
     }
 
     // MARK: orientation
@@ -221,7 +266,7 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
     }
 
     /// The format for a mounting: 1920×1080 for landscape, 3840×2160 for portrait (the crop source),
-    /// 420v, 30 fps, preferring full-sensor readout over binned.
+    /// 420v, 30 fps, preferring video HDR support, then full-sensor readout over binned.
     private static func pickFormat(_ device: AVCaptureDevice, portrait: Bool) -> AVCaptureDevice.Format? {
         let (w, h): (Int32, Int32) = portrait ? (3840, 2160) : (width, height)
         let candidates = device.formats.filter { format in
@@ -229,9 +274,12 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
             let subtype = CMFormatDescriptionGetMediaSubType(format.formatDescription)
             return dims.width == w && dims.height == h
                 && subtype == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-                && format.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= Double(fps) && Double(fps) <= $0.maxFrameRate }
+                && supports(format, fps: fps)
         }
-        return candidates.first { !$0.isVideoBinned } ?? candidates.first
+        return candidates.first { $0.isVideoHDRSupported && !$0.isVideoBinned }
+            ?? candidates.first { $0.isVideoHDRSupported }
+            ?? candidates.first { !$0.isVideoBinned }
+            ?? candidates.first
     }
 
     // MARK: frames (output queue)
@@ -246,15 +294,15 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
             return (_state, c, cropToPortraitStrip)
         }
         let w = CVPixelBufferGetWidth(pixels), h = CVPixelBufferGetHeight(pixels)
-        if !crop && w == Int(Self.width) && h == Int(Self.height) {
+        if !crop && w == Int(state.width) && h == Int(state.height) {
             onFrame(pixels, pts, state, changed)
-        } else if let scaled = cropAndScale(pixels) {
+        } else if let scaled = cropAndScale(pixels, to: (state.width, state.height)) {
             onFrame(scaled, pts, state, changed)
         }
     }
 
-    /// Centre 16:9 strip of an upright frame, scaled to 1920×1080 (portrait: 2160×3840 -> 2160×1215 -> 1920×1080).
-    private func cropAndScale(_ source: CVPixelBuffer) -> CVPixelBuffer? {
+    /// Centre 16:9 strip of an upright frame, scaled to `size` (portrait: 2160×3840 -> 2160×1215 -> 1920×1080).
+    private func cropAndScale(_ source: CVPixelBuffer, to size: (Int32, Int32)) -> CVPixelBuffer? {
         if transfer == nil {
             var session: VTPixelTransferSession?
             VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &session)
@@ -264,11 +312,13 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
             }
             transfer = session
         }
-        if pool == nil {
+        if pool == nil || poolSize != size {
+            pool = nil
+            poolSize = size
             let attrs: [CFString: Any] = [
                 kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-                kCVPixelBufferWidthKey: Self.width,
-                kCVPixelBufferHeightKey: Self.height,
+                kCVPixelBufferWidthKey: size.0,
+                kCVPixelBufferHeightKey: size.1,
                 kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
             ]
             CVPixelBufferPoolCreate(nil, nil, attrs as CFDictionary, &pool)

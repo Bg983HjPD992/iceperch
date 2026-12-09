@@ -7,20 +7,26 @@ import UIKit
 @MainActor @Observable
 final class AppModel {
     static let dimAfter: TimeInterval = 10
+    /// Heat step-down bitrate (1280×720); 1080p uses 25 Mbps.
+    nonisolated static let hotBitrate = 8_000_000
+    nonisolated static let normalBitrate = 25_000_000
 
     private(set) var status = "Waiting for laptop"
     private(set) var detail = ""
     private(set) var dimmed = false
     private(set) var cameraName = "rear"
+    private(set) var hot = false
 
     let camera = CameraPipeline()
     private let server: StreamServer
     private let encoder = VideoEncoder(width: CameraPipeline.width, height: CameraPipeline.height,
-                                       fps: CameraPipeline.fps, bitrate: 25_000_000)
+                                       fps: CameraPipeline.fps, bitrate: AppModel.normalBitrate)
     private var cameraDenied = false
     private var lastTouch = Date()
     private var dimTimer: Timer?
     private var savedBrightness: CGFloat?
+    private var thermalObserver: NSObjectProtocol?
+    private var thermalCycle: Timer?
 
     init() {
         let device = Self.deviceModel()
@@ -44,12 +50,25 @@ final class AppModel {
         // starts with a keyframe anyway.
         camera.onFrame = { [weak self] pixels, pts, state, changed in
             if changed {
+                // Heat step-down or recovery: rebuild the encoder at the frame's size before FORMAT goes out.
+                encoder.resize(.init(width: state.width, height: state.height,
+                                     bitrate: state.hot ? AppModel.hotBitrate : AppModel.normalBitrate))
                 // PROTOCOL.md: FORMAT when camera/orientation changes; the next FRAME is a keyframe.
                 server.send(Encode.json(.format, formatInfo()))
-                Task { @MainActor in self?.cameraName = state.camera.rawValue }
+                Task { @MainActor in
+                    self?.cameraName = state.camera.rawValue
+                    self?.hot = state.hot
+                }
             }
             if server.hasClient { encoder.encode(pixels, pts: pts, forceKeyframe: changed) }
         }
+        thermalObserver = NotificationCenter.default.addObserver(
+            forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.thermalChanged() }
+        }
+        thermalChanged()
+        startThermalCycleIfAsked()
         encoder.onOutput = { out in
             server.sendFrame(Encode.frame(ptsUs: out.ptsUs, accessUnit: out.annexB, keyframe: out.keyframe),
                              keyframe: out.keyframe)
@@ -83,6 +102,48 @@ final class AppModel {
         } else {
             camera.flipCamera()
             wake()
+        }
+    }
+
+    // MARK: heat (SPEC.md "Phone getting hot")
+
+    /// "serious" or worse: 720p and a lower bitrate. Back to 1080p at "fair" or better; the gap between
+    /// the two thresholds keeps it from flapping.
+    private func thermalChanged() {
+        guard thermalCycle == nil else { return }
+        let state = ProcessInfo.processInfo.thermalState
+        switch state {
+        case .serious, .critical: setHot(true, why: "thermal state \(Self.name(state))")
+        case .nominal, .fair: setHot(false, why: "thermal state \(Self.name(state))")
+        @unknown default: break
+        }
+    }
+
+    private func setHot(_ hot: Bool, why: String) {
+        guard hot != camera.state.hot else { return }
+        NSLog("phonecam: %@: %@", why, hot ? "stepping down to 1280x720" : "back to 1920x1080")
+        camera.setHot(hot)
+    }
+
+    /// Hidden test hook (launch argument `-phonecamThermalCycle SECONDS`): toggle hot/cool on a timer.
+    private func startThermalCycleIfAsked() {
+        let period = UserDefaults.standard.double(forKey: "phonecamThermalCycle")
+        guard period > 0 else { return }
+        thermalCycle = Timer.scheduledTimer(withTimeInterval: period, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.setHot(!self.camera.state.hot, why: "thermal test cycle")
+            }
+        }
+    }
+
+    private static func name(_ state: ProcessInfo.ThermalState) -> String {
+        switch state {
+        case .nominal: "nominal"
+        case .fair: "fair"
+        case .serious: "serious"
+        case .critical: "critical"
+        @unknown default: "unknown"
         }
     }
 
@@ -131,6 +192,7 @@ final class AppModel {
         case .connected(let rtt):
             status = "Live via USB"
             detail = rtt.map { String(format: "round trip %.1f ms", $0) } ?? ""
+            if hot { detail += detail.isEmpty ? "hot: 720p" : " · hot: 720p" }
         case .failed(let why):
             status = "Waiting for laptop"
             detail = why

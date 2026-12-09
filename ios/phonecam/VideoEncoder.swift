@@ -12,21 +12,35 @@ final class VideoEncoder: @unchecked Sendable {
         var ptsUs: UInt64
     }
 
-    let width: Int32
-    let height: Int32
+    struct Size: Equatable, Sendable {
+        var width: Int32
+        var height: Int32
+        var bitrate: Int
+    }
+
     let fps: Int32
-    let bitrate: Int
+    var width: Int32 { size.width }
+    var height: Int32 { size.height }
+    var bitrate: Int { size.bitrate }
+    /// Current output size and bitrate; change it with `resize`.
+    var size: Size { lock.withLock { _size } }
     var onOutput: @Sendable (Output) -> Void = { _ in }
 
     private let lock = NSLock()
     private var session: VTCompressionSession?
     private var keyframePending = true
+    private var _size: Size
 
     init(width: Int32, height: Int32, fps: Int32, bitrate: Int) {
-        self.width = width
-        self.height = height
+        _size = Size(width: width, height: height, bitrate: bitrate)
         self.fps = fps
-        self.bitrate = bitrate
+    }
+
+    /// New output size/bitrate (heat step-down). The session is rebuilt; the next frame is an IDR.
+    func resize(_ size: Size) {
+        guard size != self.size else { return }
+        invalidate()
+        lock.withLock { _size = size }
     }
 
     deinit { invalidate() }
@@ -47,10 +61,10 @@ final class VideoEncoder: @unchecked Sendable {
         }
     }
 
-    /// Called on the capture queue for every frame that should be sent (1920×1080, upright).
+    /// Called on the capture queue for every frame that should be sent (upright, at `size`).
     func encode(_ pixelBuffer: CVPixelBuffer, pts: CMTime, forceKeyframe: Bool = false) {
         let (session, forceKey): (VTCompressionSession?, Bool) = lock.withLock {
-            if session == nil { session = makeSession() }
+            if session == nil { session = makeSession(_size) }
             let force = keyframePending || forceKeyframe
             keyframePending = false
             return (session, force)
@@ -73,7 +87,8 @@ final class VideoEncoder: @unchecked Sendable {
         }
     }
 
-    private func makeSession() -> VTCompressionSession? {
+    private func makeSession(_ size: Size) -> VTCompressionSession? {
+        let (width, height, bitrate) = (size.width, size.height, size.bitrate)
         let spec = [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: kCFBooleanTrue] as CFDictionary
         var session: VTCompressionSession?
         let status = VTCompressionSessionCreate(

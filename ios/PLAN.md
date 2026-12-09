@@ -1,6 +1,6 @@
 # iOS side — implementation plan (milestone 1 phone half, then milestone 3)
 
-Status as of 2026-12-09: steps 1–3 and 6 done; step 5 built and checked remotely, hands-on checks pending; step 4 is the user's. The Linux side is built and waiting for a real stream (see
+Status as of 2026-12-09: steps 1–3 and 6 done; steps 5 and 7 built and checked remotely, hands-on checks pending; step 4 is the user's. The Linux side is built and waiting for a real stream (see
 `linux/PLAN.md`). This file is the iOS counterpart of that plan; keep its Steps table current.
 
 ## What the Linux side already expects (don't re-derive; it's built and tested)
@@ -48,7 +48,7 @@ which bytes go out and in what order (HELLO first, FORMAT before the IDR that fo
 | 4 | Milestone 1 tests: sharpness vs Iriun side by side; lag via the clap test (film screen + clap with another phone, target < 150 ms) | manual, user | |
 | 5 | Orientation: landscape = 1080p full frame; portrait = 4K capture, centre 16:9 crop, scaled to 1920×1080. FORMAT + IDR on change. Tap preview = flip front/rear (remembered). Dim to black overlay after 10 s, tap wakes. Status line: "Waiting for laptop" / "Live via USB" | on Linux: rotate the phone and flip the camera while Firefox is open; the camera never drops || built 2026-12-09. Checked over SSH: portrait (4K, centre crop, scaled) upright and sharp; front camera; HELLO/FORMAT carry camera + orientation; 30 fps, no problems. Pending, by hand: rotate the phone and tap-flip with Firefox open; dim after 10 s and tap to wake |
 | 6 | Backpressure: send queue > ~0.5 s of video → drop non-IDR frames until drained, then IDR | phoneprobe with a deliberately slow reader || done 2026-12-09: `phoneprobe --slow 4` (4 Mbit/s reader): lag bounded at ~1.2–1.5 s median over 40 s (without it: grew to 15 s in 25 s). Normal: frame age 60 ms capture → laptop |
-| 7 | Milestone 3 image quality: face-driven AE/AF, automatic video HDR, low light down to 24 fps (no gain boost), thermal "serious" → 720p + lower bitrate + FORMAT, recover when cool | SPEC.md milestone 3 tests | |
+| 7 | Milestone 3 image quality: face-driven AE/AF, automatic video HDR, low light down to 24 fps (no gain boost), thermal "serious" → 720p + lower bitrate + FORMAT, recover when cool | SPEC.md milestone 3 tests || built 2026-12-09. Heat step-down checked with the test cycle against the real service: FORMAT 1280×720 @ 8 Mbps ↔ 1920×1080 @ 25 Mbps, IDR each time, virtual camera 30 fps out throughout. Pending, by hand: backlit face, one-lamp room, 60 min on the charger |
 
 ## Building (step 1 notes)
 
@@ -125,5 +125,17 @@ which bytes go out and in what order (HELLO first, FORMAT before the IDR that fo
   signal made no difference. A truly slow link needs a lower bitrate: SPEC's adaptive Wi-Fi bitrate, after v1.
   USB is far faster than the stream, so this never triggers there in practice.
 - `phoneprobe` reports frame age (capture → received, via the phone's PING clock) and `--slow MBPS`.
+
+## Image quality and heat (step 7 notes)
+
+- Every camera setup: continuous AF/AE/AWB, face-driven AE and AF on (the system default, made explicit),
+  video HDR on wherever the format supports it (formats with HDR are preferred; output stays SDR BT.709),
+  frame duration 1/30–1/24 s so dim rooms get longer exposures instead of gain, low-light boost off.
+  The 14 Pro's 1080p and 4K 420v formats both support video HDR.
+- Heat: `ProcessInfo.thermalState` "serious"/"critical" → `CameraPipeline.setHot(true)`: frames scaled to
+  1280×720, the encoder rebuilt at 8 Mbps, FORMAT + IDR. Back to 1080p/25 Mbps at "fair"/"nominal". The
+  laptop scales 720p back up, so the virtual camera never changes format (covered by Linux test_switching).
+- Test hook: launch argument `-phonecamThermalCycle SECONDS` toggles hot/cool on a timer and ignores the real
+  thermal state.
 
 Open questions to settle with the user when they come up (don't guess): none at the moment.
