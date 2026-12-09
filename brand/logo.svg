@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1F4E8C"/>
+      <stop offset="1" stop-color="#0E2A52"/>
+    </linearGradient>
+    <radialGradient id="glass" cx="0.42" cy="0.38" r="0.7">
+      <stop offset="0" stop-color="#3A7BD5"/>
+      <stop offset="0.55" stop-color="#12305C"/>
+      <stop offset="1" stop-color="#050D1C"/>
+    </radialGradient>
+  </defs>
+  <!-- App Store icon: flat square, iOS rounds the corners -->
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <!-- cable leaving the lens body downwards -->
+  <path d="M512 740 C512 820 600 830 600 900 L600 1024" fill="none" stroke="#F2C14E" stroke-width="44" stroke-linecap="round"/>
+  <!-- lens body -->
+  <circle cx="512" cy="460" r="300" fill="#E8EDF4"/>
+  <circle cx="512" cy="460" r="250" fill="#2B3440"/>
+  <circle cx="512" cy="460" r="205" fill="url(#glass)"/>
+  <circle cx="512" cy="460" r="120" fill="#081427"/>
+  <!-- highlights -->
+  <ellipse cx="445" cy="385" rx="58" ry="40" fill="#FFFFFF" opacity="0.85" transform="rotate(-35 445 385)"/>
+  <circle cx="585" cy="540" r="18" fill="#FFFFFF" opacity="0.5"/>
+  <!-- live dot -->
+  <circle cx="760" cy="230" r="44" fill="#E5484D" stroke="#E8EDF4" stroke-width="14"/>
+</svg>
