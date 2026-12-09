@@ -47,6 +47,7 @@ class FormatTest(unittest.TestCase):
     def snapshot(self, **phone) -> dict:
         return {
             "version": "0.1.0", "pid": 1, "uptime_s": 3725.0,
+            "process": {"open_fds": 312, "fd_limit": 65536},
             "camera": {"device": "/dev/video4", "label": "iPhone Camera", "mode": "live", "decoder": "vah264dec",
                        "colorimetry": "bt601", "output_fps": 30.0, "module_version": "0.15.3"},
             "phone": {"state": "connected", "target": "tcp://127.0.0.1:7341", "connected_s": 65.0, "connects": 2,
@@ -63,6 +64,21 @@ class FormatTest(unittest.TestCase):
                      "round trip 1.2 ms", "vah264dec (GPU)", "2 connections", "v4l2loopback 0.15.3"):
             self.assertIn(want, text)
         self.assertNotIn("older than", text)
+
+    def test_open_files(self):
+        st = self.snapshot()
+        self.assertIn("312 open files of 65536", ST.format_status(st))
+        self.assertNotIn("near the limit", ST.format_status(st))
+        st["process"]["open_fds"] = 60000
+        self.assertIn("near the limit", ST.format_status(st))
+        del st["process"]  # snapshot from an older service: no line, no crash
+        self.assertNotIn("open files", ST.format_status(st))
+
+    def test_fd_limit_is_raised(self):
+        import resource
+        soft, hard = ST.raise_fd_limit(4096)
+        self.assertEqual(resource.getrlimit(resource.RLIMIT_NOFILE)[0], soft)
+        self.assertGreaterEqual(soft, min(4096, hard))
 
     def test_disconnected_and_old_module(self):
         st = self.snapshot(state="waiting", connected_s=None, rtt_ms=None, last_error="phone closed the connection",
@@ -123,6 +139,35 @@ class StatusSocketTest(unittest.TestCase):
                 pass
             time.sleep(0.2)
         self.fail(f"status never matched; last: {last}")
+
+    def test_server_survives_accept_errors(self):
+        """EMFILE on accept used to end the status thread: the socket stayed bound, nobody answered."""
+        import errno
+        server = ST.StatusServer(self.sock, {"version": "x", "ok": True})
+
+        class Flaky:
+            """The listening socket, but the first accepts fail like a process out of fds."""
+            def __init__(self, sock):
+                self.sock, self.failures = sock, 3
+
+            def accept(self):
+                if self.failures > 0:
+                    self.failures -= 1
+                    raise OSError(errno.EMFILE, "Too many open files")
+                return self.sock.accept()
+
+            def __getattr__(self, name):
+                return getattr(self.sock, name)
+
+        server._sock = Flaky(server._sock)
+        server.start()
+        try:
+            time.sleep(1.0)
+            self.assertTrue(server.is_alive())
+            self.assertEqual(ST.read_status(self.sock, timeout=3.0)["ok"], True)
+        finally:
+            server.stop()
+            server.join(3)
 
     def test_not_running(self):
         res = phonecam("status", "--status-socket", self.sock)

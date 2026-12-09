@@ -11,6 +11,7 @@ import collections
 import json
 import logging
 import os
+import resource
 import socket
 import stat
 import threading
@@ -20,6 +21,29 @@ log = logging.getLogger("phonecam.status")
 
 RATE_WINDOW_S = 5.0
 SOCKET_NAME = "phonecam.sock"
+FD_TARGET = 65536     # soft RLIMIT_NOFILE the service asks for (see raise_fd_limit)
+FD_WARN_FRACTION = 0.8
+
+
+def raise_fd_limit(target: int = FD_TARGET) -> tuple[int, int]:
+    """Raise the soft open-file limit towards `target` (never above the hard limit). Returns (soft, hard).
+
+    GStreamer 1.24's vah264dec leaks one dmabuf fd per phone connection. The usual soft limit of 1024 would
+    run out after a few hundred connections; 65536 lasts for tens of thousands.
+    """
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    want = target if hard == resource.RLIM_INFINITY else min(target, hard)
+    if soft != resource.RLIM_INFINITY and soft < want:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (want, hard))
+        soft = want
+    return soft, hard
+
+
+def open_fd_count() -> int | None:
+    try:
+        return len(os.listdir("/proc/self/fd"))
+    except OSError:
+        return None
 
 
 def default_socket_path() -> str:
@@ -89,13 +113,23 @@ class StatusServer(threading.Thread):
         self._payload = (json.dumps(snapshot) + "\n").encode()
 
     def run(self) -> None:
+        failing = False
         while not self._stopping.is_set():
             try:
                 conn, _ = self._sock.accept()
             except socket.timeout:
                 continue
-            except OSError:
-                break
+            except OSError as e:
+                if self._stopping.is_set():
+                    break
+                # e.g. EMFILE: keep serving once it clears. Exiting here left the socket bound with
+                # nobody accepting, so `phonecam status` timed out (2026-12-08).
+                if not failing:
+                    log.warning("status socket accept failed: %s (will keep retrying)", e)
+                    failing = True
+                self._stopping.wait(0.5)
+                continue
+            failing = False
             with conn:
                 try:
                     conn.settimeout(1.0)
@@ -152,11 +186,16 @@ def build_snapshot(*, version: str, started_at: float, output, receiver, meter: 
         "version": version,
         "pid": os.getpid(),
         "uptime_s": round(now - started_at, 1),
+        "process": {
+            "open_fds": open_fd_count(),
+            "fd_limit": resource.getrlimit(resource.RLIMIT_NOFILE)[0],
+        },
         "camera": {
             "device": out["device"],
             "label": label,
             "mode": out["mode"],
             "decoder": out["decoder"],
+            "convert": out.get("convert"),
             "colorimetry": getattr(output, "colorimetry", None),
             "output_fps": r("output"),
             "module_version": loopback_module_version(),
@@ -225,9 +264,17 @@ def format_status(st: dict) -> str:
         why = ph.get("waiting_reason") or (f"last connection ended: {ph['last_error']}" if ph["last_error"]
                                            else "connecting")
         lines.append(f"  phone    not connected via {ph['target']}: {why}")
-    lines.append(f"  decoder  {decoder}")
+    convert = {"vapostproc": "colour on the GPU", "cpu": "colour on the CPU"}.get(cam.get("convert") or "", "")
+    lines.append(f"  decoder  {decoder}" + (f", {convert}" if convert else ""))
     lines.append(f"  drops    {sm['dropped_waiting_for_keyframe']} frames waiting for a keyframe; "
                  f"{ph['connects']} connection{'s' if ph['connects'] != 1 else ''} since start")
+    proc = st.get("process") or {}
+    fds, limit = proc.get("open_fds"), proc.get("fd_limit")
+    if fds is not None:
+        near = ""
+        if limit and limit > 0 and fds >= FD_WARN_FRACTION * limit:
+            near = " (near the limit: restart with systemctl --user restart phonecam, and report it)"
+        lines.append(f"  process  {fds} open files" + (f" of {limit}" if limit and limit > 0 else "") + near)
     mv = cam["module_version"]
     old = ""
     if mv is None or tuple(int(x) for x in mv.split(".")[:2] if x.isdigit()) < (0, 13):

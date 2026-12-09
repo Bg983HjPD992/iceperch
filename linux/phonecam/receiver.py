@@ -167,6 +167,9 @@ class Receiver(threading.Thread):
                 self.stats.last_error = str(e)
                 if not self._stopping.is_set():
                     log.info("connection ended: %s", e)
+            except Exception as e:  # noqa: BLE001 - one bad connection must never end reconnecting
+                self.stats.last_error = f"internal error: {e}"
+                log.exception("connection failed unexpectedly; will reconnect")
             finally:
                 self._sock = None
                 sock.close()

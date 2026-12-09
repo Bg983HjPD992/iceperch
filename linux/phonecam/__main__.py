@@ -46,6 +46,8 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     Gst.init(None)
     started_at = time.monotonic()
+    soft, _hard = ST.raise_fd_limit()
+    log.info("open-file limit %d", soft)
     device, label = args.device, None
     if args.sink == "v4l2":
         if device is None:
