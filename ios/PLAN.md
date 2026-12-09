@@ -92,6 +92,9 @@ which bytes go out and in what order (HELLO first, FORMAT before the IDR that fo
 - AverageBitRate is a ceiling in practice: a still or dark scene came out at ~2.7 Mbps. Judge sharpness in
   step 4 before changing rate control.
 - phoneprobe also parses the SPS (profile, size, VUI colour) and slice types, so ffmpeg is not needed on the Mac.
+- Browser check on the laptop: `file://` does not get camera access, so serve the page:
+  `cd linux && python3 -m http.server 8734 -d tools`, then open http://localhost:8734/camtest.html in Firefox.
+  Checked 2026-12-08: crisp and responsive in low light.
 
 ## Orientation, flip, dimming (step 5 notes)
 
