@@ -1,16 +1,25 @@
 """The always-open virtual camera: one long-lived GStreamer pipeline.
 
-    placeholder: videotestsrc(1 frame) → textoverlay → videoconvert → imagefreeze(is-live) ─┐
-    live branch: [appsrc → h264parse → decoder → queue → videoconvertscale → YUY2 1080p] ──┤ compositor(force-live)
-    (one bin per phone connection, added and removed while PLAYING)                         └→ YUY2 1920x1080 30/1 → v4l2sink
+    placeholder:  videotestsrc(1 frame) → textoverlay → videoconvert → imagefreeze(is-live) ───────┐
+    live lane:    funnel → queue → vapostproc → YUY2 BT.601 1080p (alpha 0 until live) ────────────┤ compositor(force-live)
+                    ↑                                                                               └→ YUY2 1920x1080 30/1 → v4l2sink
+    per connection: [appsrc → h264parse → decoder] bin on a funnel request pad
 
+Everything but the per-connection bin is created once and stays PLAYING for the life of the service.
 The compositor is clocked by the pipeline, so the sink gets exactly 30 fps whatever the phone does.
-A compositor pad with no new data repeats its last frame: that is the "hold last frame". After the hold,
-the branch's pad is released and the placeholder underneath shows again. The sink, placeholder and
-compositor never change state, caps or get flushed. See linux/PLAN.md for the reasoning.
+The lane's compositor pad repeats its last frame when no new data comes: that is the "hold last frame".
+2 s after the last decoded frame the lane pad's alpha goes to 0 and the placeholder underneath shows.
+A new connection only swaps the decoder bin in front of the funnel; until its first frame the lane keeps
+showing the previous one. The sink, placeholder and compositor never change state, caps or get flushed.
+
+Why the converter (vapostproc, or videoconvertscale without VA) lives in the lane and not in each
+connection's bin: GStreamer 1.24's VA plugin leaks 16 dmabuf fds every time a vapostproc starts (measured
+2026-12-08), and starting one per connection ran the service out of fds after ~40 connections. vah264dec
+still leaks 1 per start; the service raises its fd limit to cover that. Why not after the compositor:
+then it converted the placeholder 30 times a second too (idle 21% of a core instead of 7%).
 
 Threading: every topology change runs on the GLib main loop thread. LiveBranch.push() may be called
-from any thread.
+from any thread. See linux/PLAN.md for the reasoning behind the design.
 """
 
 from __future__ import annotations
@@ -81,6 +90,9 @@ CAMERA_LABEL = "iPhone Camera"
 
 DECODERS = ("vah264dec", "avdec_h264")
 
+def gpu_convert_available() -> bool:
+    return Gst.ElementFactory.find("vapostproc") is not None
+
 
 def find_loopback_device(label: str = CAMERA_LABEL) -> str | None:
     """The /dev/videoN whose v4l2 card name is `label` (v4l2loopback's card_label)."""
@@ -112,7 +124,7 @@ def available_decoders() -> list[str]:
 
 
 class LiveBranch:
-    """Decode chain for one phone connection, living in its own bin on a compositor request pad."""
+    """Decoder for one phone connection: a bin on a request pad of the live lane's funnel."""
 
     def __init__(self, output: "OutputPipeline", index: int, decoder: str, info: dict) -> None:
         self.output = output
@@ -122,9 +134,8 @@ class LiveBranch:
         self.created_at = time.monotonic()
         self.first_push_at: float | None = None
         self.first_frame_at: float | None = None  # first decoded frame left the branch
-        self.on_screen_at: float | None = None    # compositor took its first frame: it is what viewers see
         self.last_frame_at: float | None = None
-        self.mixpad: Gst.Pad | None = None
+        self.lanepad: Gst.Pad | None = None
         self.frames_in = 0
         self.frames_out = 0
         self.closed = False   # the connection feeding this branch has ended
@@ -146,34 +157,16 @@ class LiveBranch:
         if decoder == "avdec_h264":
             # Frame threading adds a frame of latency per thread; slice threading adds none.
             Gst.util_set_object_arg(self.decoder, "thread-type", "slice")
-        queue = _make("queue", "q")
-        queue.set_property("max-size-buffers", 2)
-        queue.set_property("max-size-bytes", 0)
-        queue.set_property("max-size-time", 0)
-        if decoder == "vah264dec" and Gst.ElementFactory.find("vapostproc") is not None:
-            # GPU scale + NV12->YUY2 + 709->601 matrix + download: ~14% of a core at 1080p30.
-            convert = _make("vapostproc", "convert")
-        else:
-            convert = _make("videoconvertscale", "convert")  # 709 stream -> 601: ~70% of a core at 1080p30
-            convert.set_property("n-threads", 4)
-        values = _make("capsfilter", "values")  # what the pixels are: BT.601 (see VALUES_COLORIMETRY)
-        values.set_property("caps", Gst.Caps.from_string(branch_caps(VALUES_COLORIMETRY)))
-        relabel = _make("capssetter", "relabel")  # what the device calls them; pixels untouched
-        relabel.set_property("caps", Gst.Caps.from_string(f"video/x-raw,colorimetry={output.colorimetry}"))
-        relabel.set_property("join", True)
-        relabel.set_property("replace", False)
-        caps = _make("capsfilter", "caps")
-        caps.set_property("caps", Gst.Caps.from_string(branch_caps(output.colorimetry)))
-
-        chain = [self.appsrc, parse, self.decoder, queue, convert, values, relabel, caps]
+        chain = [self.appsrc, parse, self.decoder]
         for el in chain:
             self.bin.add(el)
         for a, b in itertools.pairwise(chain):
             if not a.link(b):
                 raise RuntimeError(f"cannot link {a.get_name()} -> {b.get_name()}")
-        out = caps.get_static_pad("src")
+        out = self.decoder.get_static_pad("src")
         self.bin.add_pad(Gst.GhostPad.new("src", out))
-        out.add_probe(Gst.PadProbeType.BUFFER, self._on_output)
+        self._out_pad = out
+        self._out_probe = out.add_probe(Gst.PadProbeType.BUFFER, self._on_output)
 
     def push(self, access_unit: bytes | memoryview, keyframe: bool) -> bool:
         """Queue one Annex B access unit for decoding. False once the branch is gone: reconnect."""
@@ -189,33 +182,28 @@ class LiveBranch:
         return ret == Gst.FlowReturn.OK and not self.removed
 
     def close(self) -> None:
-        """The connection ended. The pipeline keeps showing the last frame for HOLD_S, then retires us."""
+        """The connection ended. The lane keeps showing the last frame for HOLD_S; the bin goes now."""
         self.closed = True
 
     def _on_output(self, pad: Gst.Pad, info: Gst.PadProbeInfo) -> Gst.PadProbeReturn:
-        # Restamp to "now" so the compositor shows the newest decoded frame on its next tick,
-        # whatever timing the phone and decoder produced.
-        buf = info.get_buffer()
-        now_rt = self.output.running_time()
-        if now_rt is not None:
-            buf.pts = now_rt
-            buf.dts = Gst.CLOCK_TIME_NONE
-            buf.duration = FRAME_NS
+        # Streaming thread: a decoded frame left the decoder.
         now = time.monotonic()
         self.last_frame_at = now
         self.frames_out += 1
-        self.output.decoded_frames += 1
         if self.first_frame_at is None:
             self.first_frame_at = now
         return Gst.PadProbeReturn.OK
 
-    def _on_consumed(self, mixpad: Gst.Pad, buf: Gst.Buffer) -> None:
-        # Streaming thread. Fires when the compositor takes our buffer as this pad's current frame.
-        # Only from here on does our pad cover older branches, so only now may they be removed;
-        # retiring them at first *decode* left one tick with nothing over the placeholder.
-        if self.on_screen_at is None:
-            self.on_screen_at = time.monotonic()
-            GLib.idle_add(self.output._on_branch_on_screen, self)
+    def detach_callbacks(self) -> None:
+        """Drop GStreamer's reference back to this object (the pad probe).
+
+        It holds a bound method of this branch, and the branch holds the bin, which owns the pad: a cycle
+        through C that Python's GC cannot see. Left in place, no retired branch was ever freed (2026-12-08).
+        """
+        if self._out_probe:
+            self._out_pad.remove_probe(self._out_probe)
+            self._out_probe = 0
+        self.lanepad = None
 
     def contains(self, obj: Gst.Object | None) -> bool:
         while obj is not None:
@@ -235,7 +223,9 @@ class OutputPipeline:
         decoder: str | None = None,
         on_frame: Callable[[Gst.Sample], None] | None = None,
         on_fatal: Callable[[str], None] | None = None,
+        gpu_convert: bool | None = None,
     ) -> None:
+        """gpu_convert: None = vapostproc in the lane when available; False = videoconvertscale (CPU)."""
         decoders = available_decoders()
         if decoder is None:
             if not decoders:
@@ -252,8 +242,23 @@ class OutputPipeline:
         self._base_time = 0
         self._tick_id = 0
         self.output_frames = 0
-        self.decoded_frames = 0  # all branches, ever (for rates)
+        self.decoded_frames = 0  # frames out of the live lane, ever (for rates)
         self.colorimetry = DEFAULT_COLORIMETRY
+        self.lane_last_frame_at: float | None = None
+        # The lane pad's alpha is only ever changed on the compositor's own thread, between two output
+        # frames (see _apply_lane_alpha). Changing it from the main thread raced the compositor: it decided
+        # the lane covered the placeholder, then blended the lane at alpha 0, and one black frame went out.
+        self._lane_alpha_target = 0.0
+        self._lane_alpha = 0.0
+        self._lane_shown_logged = False
+        if gpu_convert is None:
+            gpu_convert = gpu_convert_available()
+        elif gpu_convert and not gpu_convert_available():
+            raise RuntimeError("vapostproc not available")
+        self.gpu_convert = gpu_convert
+        # GPU: scale + NV12->YUY2 + 709->601 matrix on the GPU, ~14-21% of a core live at 1080p30.
+        # CPU: the same in videoconvertscale, ~70% of a core for a 709 stream.
+        convert = "vapostproc name=post" if gpu_convert else "videoconvertscale name=post n-threads=4"
 
         if sink == "v4l2":
             if not device:
@@ -280,10 +285,26 @@ class OutputPipeline:
             f"! textoverlay text=\"{PLACEHOLDER_TEXT}\" font-desc=\"Sans 40\" valignment=center "
             f"halignment=center shaded-background=false "
             f"! videoconvert ! capsfilter name=phcaps caps=\"{branch_caps()}\" "
-            f"! imagefreeze is-live=true ! video/x-raw,framerate={FPS}/1 ! mix.sink_0"
+            f"! imagefreeze is-live=true ! video/x-raw,framerate={FPS}/1 ! mix.sink_0 "
+            # Live lane: decoders come and go in front of the funnel; the rest stays up.
+            f"funnel name=lanein forward-sticky-events=true "
+            f"! queue name=laneq max-size-buffers=2 max-size-bytes=0 max-size-time=0 leaky=downstream "
+            f"! {convert} "
+            f"! capsfilter name=values caps=\"{branch_caps(VALUES_COLORIMETRY)}\" "  # what the pixels are
+            f"! capssetter name=relabel caps=\"video/x-raw,colorimetry={DEFAULT_COLORIMETRY}\" join=true replace=false "
+            f"! capsfilter name=lanecaps caps=\"{branch_caps()}\" "  # what the device calls them
+            f"! mix.sink_1"
         )
         self.mix = self.pipeline.get_by_name("mix")
         self.mix.get_static_pad("sink_0").set_property("zorder", 0)
+        self.lanepad = self.mix.get_static_pad("sink_1")
+        self.lanepad.set_property("zorder", 1)
+        self.lanepad.set_property("alpha", 0.0)
+        mix_src = self.mix.get_static_pad("src")
+        self._alpha_probe = (mix_src, mix_src.add_probe(Gst.PadProbeType.BUFFER, self._apply_lane_alpha))
+        self.funnel = self.pipeline.get_by_name("lanein")
+        lane_out = self.pipeline.get_by_name("lanecaps").get_static_pad("src")
+        self._lane_probe = (lane_out, lane_out.add_probe(Gst.PadProbeType.BUFFER, self._on_lane_output))
         # Never let anything upstream allocate from the sink's buffer pool. v4l2sink offers the loopback's
         # own mmap buffers, and v4l2loopback has only max_buffers (default 2) of them. When the compositor
         # drew its frames from that pool, it ran dry depending on timing and device state: the pipeline
@@ -293,13 +314,14 @@ class OutputPipeline:
         self.pipeline.get_by_name("outcaps").get_static_pad("src").add_probe(
             Gst.PadProbeType.QUERY_DOWNSTREAM, _no_downstream_pool)
         self.sink = self.pipeline.get_by_name("sink")
-        self.sink.get_static_pad("sink").add_probe(Gst.PadProbeType.BUFFER, self._count_output)
+        self._sink_probe = self.sink.get_static_pad("sink").add_probe(Gst.PadProbeType.BUFFER, self._count_output)
+        self._sample_handler = 0
         if sink == "app" and on_frame is not None:
-            self.sink.connect("new-sample", self._on_app_sample)
+            self._sample_handler = self.sink.connect("new-sample", self._on_app_sample)
 
         bus = self.pipeline.get_bus()
         bus.add_signal_watch()
-        bus.connect("message", self._on_bus_message)
+        self._bus_handler = bus.connect("message", self._on_bus_message)
 
     # -- lifecycle --------------------------------------------------------
     def start(self) -> None:
@@ -318,13 +340,17 @@ class OutputPipeline:
                 raise RuntimeError(f"{self.device}: {e}") from None
             self.pipeline.get_by_name("outcaps").set_property("caps", Gst.Caps.from_string(out_caps(self.colorimetry)))
             self.pipeline.get_by_name("phcaps").set_property("caps", Gst.Caps.from_string(branch_caps(self.colorimetry)))
+            self.pipeline.get_by_name("relabel").set_property(
+                "caps", Gst.Caps.from_string(f"video/x-raw,colorimetry={self.colorimetry}"))
+            self.pipeline.get_by_name("lanecaps").set_property("caps", Gst.Caps.from_string(branch_caps(self.colorimetry)))
         self._pin_timeline_to_monotonic_clock()
         ret = self.pipeline.set_state(Gst.State.PLAYING)
         if ret == Gst.StateChangeReturn.FAILURE:
             raise RuntimeError(f"output pipeline failed to start ({self.sink_kind} {self.device or ''})")
         self._tick_id = GLib.timeout_add(100, self._tick)
-        log.info("virtual camera up: %s %s, %s colorimetry %s, decoder %s", self.sink_kind, self.device or "",
-                 out_caps(self.colorimetry).split(",colorimetry")[0], self.colorimetry, self.decoder)
+        log.info("virtual camera up: %s %s, %s colorimetry %s, decoder %s, colour conversion on the %s",
+                 self.sink_kind, self.device or "", out_caps(self.colorimetry).split(",colorimetry")[0],
+                 self.colorimetry, self.decoder, "GPU (vapostproc)" if self.gpu_convert else "CPU")
 
     def stop(self) -> None:
         if self._tick_id:
@@ -333,7 +359,15 @@ class OutputPipeline:
         for b in list(self.branches):
             self._retire(b, "shutdown")
         self.pipeline.set_state(Gst.State.NULL)
-        self.pipeline.get_bus().remove_signal_watch()
+        bus = self.pipeline.get_bus()
+        bus.remove_signal_watch()
+        # Break the pipeline -> callback -> self cycles so a stopped pipeline can be freed (tests make many).
+        bus.disconnect(self._bus_handler)
+        for pad, probe in (self._lane_probe, self._alpha_probe):
+            pad.remove_probe(probe)
+        self.sink.get_static_pad("sink").remove_probe(self._sink_probe)
+        if self._sample_handler:
+            self.sink.disconnect(self._sample_handler)
 
     def _pin_timeline_to_monotonic_clock(self) -> None:
         """Make running time equal CLOCK_MONOTONIC, so every frame's timestamp is a real webcam's.
@@ -363,38 +397,28 @@ class OutputPipeline:
 
     # -- branches ---------------------------------------------------------
     def open_branch(self, info: dict | None = None) -> LiveBranch:
-        """Add a live branch for a new connection. Callable from any thread."""
+        """Add a decoder for a new connection. Callable from any thread."""
         return _call_in_main(self._open_branch, info or {})
 
     def _open_branch(self, info: dict) -> LiveBranch:
         branch = LiveBranch(self, self._next_index, self.decoder, info)
         self._next_index += 1
         self.pipeline.add(branch.bin)
-        mixpad = self.mix.request_pad_simple("sink_%u")
-        mixpad.set_property("zorder", branch.index)  # newer connections draw on top
-        mixpad.set_property("emit-signals", True)
-        mixpad.connect("buffer-consumed", branch._on_consumed)
-        branch.mixpad = mixpad
-        if branch.bin.get_static_pad("src").link(mixpad) != Gst.PadLinkReturn.OK:
-            self.mix.release_request_pad(mixpad)
+        lanepad = self.funnel.request_pad_simple("sink_%u")
+        branch.lanepad = lanepad
+        if branch.bin.get_static_pad("src").link(lanepad) != Gst.PadLinkReturn.OK:
+            self.funnel.release_request_pad(lanepad)
             self.pipeline.remove(branch.bin)
-            raise RuntimeError("cannot link live branch to compositor")
+            raise RuntimeError("cannot link live branch to the lane")
+        # Older decoders are done (one connection at a time); the lane keeps their last frame on screen
+        # until this one decodes, or until the hold runs out.
+        for older in list(self.branches):
+            self._retire(older, f"superseded by branch {branch.index}")
         branch.bin.sync_state_with_parent()
         self.branches.append(branch)
         log.info("live branch %d opened (%s) %s", branch.index, self.decoder,
                  {k: info[k] for k in ("camera", "width", "height", "fps") if k in info})
         return branch
-
-    def _on_branch_on_screen(self, branch: LiveBranch) -> bool:
-        if branch.removed:
-            return GLib.SOURCE_REMOVE
-        if branch.mixpad is not None:
-            branch.mixpad.set_property("emit-signals", False)  # only needed once
-        log.info("live branch %d on screen %.0f ms after open", branch.index,
-                 (branch.on_screen_at - branch.created_at) * 1000)
-        for older in [b for b in self.branches if b.index < branch.index]:
-            self._retire(older, f"superseded by branch {branch.index}")
-        return GLib.SOURCE_REMOVE
 
     def _retire(self, branch: LiveBranch, reason: str) -> None:
         if branch.removed:
@@ -404,42 +428,82 @@ class OutputPipeline:
         log.info("live branch %d retired: %s (in %d, out %d frames)", branch.index, reason,
                  branch.frames_in, branch.frames_out)
         srcpad = branch.bin.get_static_pad("src")
-        mixpad = srcpad.get_peer()
-        if mixpad is not None:
-            # Releasing the pad flushes it, which unblocks a push in progress; the dying appsrc may
-            # then post not-linked, which _on_bus_message ignores for removed branches.
-            srcpad.unlink(mixpad)
-            self.mix.release_request_pad(mixpad)
+        lanepad = srcpad.get_peer()
+        if lanepad is not None:
+            srcpad.unlink(lanepad)
+            self.funnel.release_request_pad(lanepad)
         branch.bin.set_state(Gst.State.NULL)
         self.pipeline.remove(branch.bin)
         self.branches.remove(branch)
+        branch.detach_callbacks()  # else the branch and its bin are never freed
+
+    def _on_lane_output(self, pad: Gst.Pad, info: Gst.PadProbeInfo) -> Gst.PadProbeReturn:
+        # Streaming thread. Restamp to "now" so the compositor shows the newest frame on its next tick,
+        # whatever timing the phone and decoder produced.
+        buf = info.get_buffer()
+        now_rt = self.running_time()
+        if now_rt is not None:
+            buf.pts = now_rt
+            buf.dts = Gst.CLOCK_TIME_NONE
+            buf.duration = FRAME_NS
+        self.lane_last_frame_at = time.monotonic()
+        self.decoded_frames += 1
+        self._lane_alpha_target = 1.0
+        return Gst.PadProbeReturn.OK
+
+    def _apply_lane_alpha(self, pad: Gst.Pad, info: Gst.PadProbeInfo) -> Gst.PadProbeReturn:
+        # Compositor thread, after it produced a frame and before it starts the next one.
+        target = self._lane_alpha_target
+        if target != self._lane_alpha:
+            self.lanepad.set_property("alpha", target)
+            self._lane_alpha = target
+        return Gst.PadProbeReturn.OK
+
+    @property
+    def lane_visible(self) -> bool:
+        return self._lane_alpha == 1.0
 
     def _tick(self) -> bool:
         now = time.monotonic()
+        # Hold: the lane pad repeats its last frame; 2 s after the last decoded frame, whatever the cause
+        # (clean close, stall, decoder failure), the placeholder shows again.
+        if self._lane_alpha_target == 1.0 and (self.lane_last_frame_at is None
+                                                or now - self.lane_last_frame_at >= HOLD_S):
+            self._lane_alpha_target = 0.0
+            log.info("no live frame for %.0f s: placeholder", HOLD_S)
+        if self.lane_visible and not self._lane_shown_logged:
+            self._lane_shown_logged = True
+            newest = self.branches[-1] if self.branches else None
+            if newest is not None:
+                log.info("live branch %d on screen %.0f ms after open", newest.index,
+                         (now - newest.created_at) * 1000)
+        elif not self.lane_visible:
+            self._lane_shown_logged = False
         for b in list(self.branches):
-            if b.last_frame_at is not None:
-                if now - b.last_frame_at >= HOLD_S:
-                    self._retire(b, "hold expired" if b.closed else "no decoded frames for 2 s")
-            elif b.closed:
-                self._retire(b, "closed before first frame")
-            elif b.first_push_at is not None and now - b.first_push_at >= NO_OUTPUT_TIMEOUT_S:
+            if b.closed:
+                self._retire(b, "connection closed")
+            elif b.last_frame_at is not None and now - b.last_frame_at >= HOLD_S:
+                self._retire(b, "no decoded frames for 2 s")
+            elif b.last_frame_at is None and b.first_push_at is not None \
+                    and now - b.first_push_at >= NO_OUTPUT_TIMEOUT_S:
                 self._retire(b, "decoder produced nothing")
         return GLib.SOURCE_CONTINUE
 
     # -- status -----------------------------------------------------------
     def mode(self) -> str:
         """'live', 'held' (showing the last frame of a lost or stalled link) or 'placeholder'."""
-        now = time.monotonic()
-        shown = [b for b in self.branches if b.last_frame_at is not None]
-        if not shown:
+        if not self.lane_visible or self.lane_last_frame_at is None:
             return "placeholder"
-        top = max(shown, key=lambda b: b.index)
-        return "live" if now - top.last_frame_at < LIVE_RECENT_S and not top.closed else "held"
+        newest = self.branches[-1] if self.branches else None
+        recent = time.monotonic() - self.lane_last_frame_at < LIVE_RECENT_S
+        return "live" if recent and newest is not None and not newest.closed else "held"
 
     def snapshot(self) -> dict:
         return {
             "mode": self.mode(),
             "decoder": self.decoder,
+            "convert": "vapostproc" if self.gpu_convert else "cpu",
+            "lane_visible": self.lane_visible,
             "sink": self.sink_kind,
             "device": self.device,
             "output_frames": self.output_frames,

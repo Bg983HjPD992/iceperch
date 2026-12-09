@@ -119,6 +119,17 @@ class FrameRecorder:
     def is_placeholder(self, f: Frame) -> bool:
         return f.crc == self.placeholder_crc
 
+    def describe(self, t0: float, t1: float, origin: float) -> str:
+        """Runs of identical frames between t0 and t1, timed from origin: for failure messages."""
+        runs: list[list] = []
+        for f in self.between(t0, t1):
+            tag = "placeholder" if self.is_placeholder(f) else f"{f.crc:08x}"
+            if runs and runs[-1][1] == tag:
+                runs[-1][2] += 1
+            else:
+                runs.append([f.t - origin, tag, 1])
+        return "; ".join(f"{t:+.3f}s {tag} x{n}" for t, tag, n in runs)
+
     def between(self, t0: float, t1: float) -> list[Frame]:
         return [f for f in self.snapshot() if t0 <= f.t < t1]
 

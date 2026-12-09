@@ -49,9 +49,11 @@ def encode_solid_red(colorimetry: str, frames: int = 20) -> list[tuple[bytes, bo
 
 
 class ColourTest(unittest.TestCase):
-    def check_decoder(self, decoder: str, stream: str) -> None:
+    def check_decoder(self, decoder: str, stream: str, gpu_convert: bool | None = None) -> None:
         if decoder not in PL.available_decoders():
             self.skipTest(f"{decoder} not available")
+        if gpu_convert and not PL.gpu_convert_available():
+            self.skipTest("vapostproc not available")
         faulthandler.dump_traceback_later(60, exit=True)
         centre: list[tuple[int, int, int]] = []
         lock = threading.Lock()
@@ -63,7 +65,7 @@ class ColourTest(unittest.TestCase):
             with lock:
                 centre.append((y, cb, cr))
 
-        out = OutputPipeline(sink="app", decoder=decoder, on_frame=on_frame)
+        out = OutputPipeline(sink="app", decoder=decoder, on_frame=on_frame, gpu_convert=gpu_convert)
         loop = LoopThread()
         try:
             out.start()
@@ -86,17 +88,25 @@ class ColourTest(unittest.TestCase):
             loop.stop()
             faulthandler.cancel_dump_traceback_later()
 
+    # GPU conversion after the mix (vapostproc): the normal configuration.
     def test_va_path_converts_bt709_stream(self):
-        self.check_decoder("vah264dec", "bt709")
+        self.check_decoder("vah264dec", "bt709", gpu_convert=True)
 
     def test_va_path_passes_bt601_stream(self):
-        self.check_decoder("vah264dec", "bt601")
+        self.check_decoder("vah264dec", "bt601", gpu_convert=True)
 
+    def test_software_decoder_gpu_convert_converts_bt709_stream(self):
+        self.check_decoder("avdec_h264", "bt709", gpu_convert=True)
+
+    def test_software_decoder_gpu_convert_passes_bt601_stream(self):
+        self.check_decoder("avdec_h264", "bt601", gpu_convert=True)
+
+    # CPU conversion in the branch: the configuration without vapostproc.
     def test_software_path_converts_bt709_stream(self):
-        self.check_decoder("avdec_h264", "bt709")
+        self.check_decoder("avdec_h264", "bt709", gpu_convert=False)
 
     def test_software_path_passes_bt601_stream(self):
-        self.check_decoder("avdec_h264", "bt601")
+        self.check_decoder("avdec_h264", "bt601", gpu_convert=False)
 
 
 if __name__ == "__main__":

@@ -20,20 +20,24 @@ from phonecam.receiver import Receiver
 
 from .support import FakePhoneProcess, FrameRecorder, LoopThread, free_port
 
-EXPECTED_CAPS = "video/x-raw, format=(string)YUY2, width=(int)1920, height=(int)1080"
+EXPECTED_CAPS = "video/x-raw, format=(string)YUY2, width=(int)1920, height=(int)1080, framerate=(fraction)30/1"
 MAX_OUTPUT_GAP = 0.15  # seconds; 30 fps is 0.033, allow scheduler jitter but never a stall
 
 
 class SwitchingBase(unittest.TestCase):
     decoder: str | None = None
+    gpu_convert: bool | None = None  # None: what the service picks (GPU when vapostproc exists)
 
     def setUp(self):
         faulthandler.dump_traceback_later(60, exit=True)  # a hang dumps every thread's stack and fails
         if self.decoder and self.decoder not in PL.available_decoders():
             self.skipTest(f"{self.decoder} not available")
+        if self.gpu_convert and not PL.gpu_convert_available():
+            self.skipTest("vapostproc not available")
         self.rec = FrameRecorder()
         self.out = OutputPipeline(sink="app", decoder=self.decoder, on_frame=self.rec,
-                                  on_fatal=lambda m: self.fail(f"fatal pipeline error: {m}"))
+                                  on_fatal=lambda m: self.fail(f"fatal pipeline error: {m}"),
+                                  gpu_convert=self.gpu_convert)
         self.loop = LoopThread()
         self.out.start()
         self.port = free_port()
@@ -70,7 +74,8 @@ class SwitchingBase(unittest.TestCase):
         self.assertGreater(len(frames), 10)
         caps = self.rec.caps_seen()
         self.assertEqual(len(caps), 1, f"sink caps changed: {caps}")
-        self.assertTrue(caps.pop().startswith(EXPECTED_CAPS), caps)
+        seen = caps.pop()
+        self.assertTrue(PL.Gst.Caps.from_string(seen).is_subset(PL.Gst.Caps.from_string(EXPECTED_CAPS)), seen)
         self.assertIn("framerate=(fraction)30/1", frames[0].caps)
         # skip the first 0.5 s (pipeline preroll) for gap/rate checks
         steady_from = frames[0].t + 0.5
@@ -123,7 +128,8 @@ class LifecycleMixin:
         self.assertIsNotNone(ph, "placeholder never came back after the phone went away")
         held = self.rec.between(t_kill + 0.3, ph.t)
         self.assertTrue(held and len({f.crc for f in held}) == 1 and not self.rec.is_placeholder(held[0]),
-                        "expected one frozen live frame during the hold")
+                        "expected one frozen live frame during the hold; got "
+                        + self.rec.describe(t_kill - 0.2, ph.t + 0.1, t_kill))
         self.assertAlmostEqual(ph.t - t_kill, PL.HOLD_S, delta=0.45,
                                msg=f"placeholder after {ph.t - t_kill:.2f} s, want {PL.HOLD_S}")
 
@@ -145,6 +151,12 @@ class LifecycleSoftware(LifecycleMixin, SwitchingBase):
     decoder = "avdec_h264"
 
 
+class LifecycleCPUConvert(LifecycleMixin, SwitchingBase):
+    """No vapostproc: videoconvertscale converts in the live lane."""
+    decoder = "avdec_h264"
+    gpu_convert = False
+
+
 class FailureModesTest(SwitchingBase):
     def test_stall_shows_placeholder_after_2s_then_recovers(self):
         self.connect_receiver()
@@ -161,6 +173,31 @@ class FailureModesTest(SwitchingBase):
         # The receiver declares the link dead, reconnects, the phone streams again (stall is per connection).
         self.assertIsNotNone(self.rec.wait_live(3.5, after=ph.t), "no recovery after stall")
         self.assertGreaterEqual(self.receiver.stats.connects, 2)
+
+    def test_every_hold_ends_straight_on_the_placeholder(self):
+        """Each live -> placeholder change goes held frame -> placeholder, nothing in between.
+
+        The lane is hidden by setting its compositor pad's alpha to 0. Done from the main thread, that once
+        raced the compositor and sent out one black frame at the end of the hold (2026-12-08).
+        """
+        self.connect_receiver()
+        self.settle_placeholder()
+        self.phone("--stall-after", "0.7")  # every connection: 0.7 s live, then stall -> hold -> placeholder
+        transitions = 0
+        deadline = time.monotonic() + 40
+        while transitions < 8 and time.monotonic() < deadline:
+            time.sleep(1.0)
+            frames = self.rec.snapshot()
+            transitions = sum(1 for a, b in zip(frames, frames[1:])
+                              if not self.rec.is_placeholder(a) and self.rec.is_placeholder(b))
+        self.assertGreaterEqual(transitions, 8, "too few live -> placeholder transitions")
+        frames = self.rec.snapshot()
+        for i in range(10, len(frames)):
+            if self.rec.is_placeholder(frames[i]) and not self.rec.is_placeholder(frames[i - 1]):
+                before = frames[i - 10:i]
+                self.assertEqual(len({f.crc for f in before}), 1,
+                                 "the hold did not end straight on the placeholder: "
+                                 + self.rec.describe(before[0].t, frames[i].t + 0.01, frames[i].t))
         self.assert_output_invariants()
 
     def test_five_quick_unplug_replug_cycles_never_show_placeholder(self):

@@ -1,7 +1,7 @@
 # Linux side — implementation plan (milestone 2)
 
-Status as of 2026-12-07. Steps 1–7 are built and tested (step 7's reboot check pending); step 8 waits for the
-real phone stream (iOS app: `ios/PLAN.md`).
+Status as of 2026-12-08. Steps 1–7 are built and tested (step 7's reboot check pending). Step 8 has the real
+phone stream now (iOS app: `ios/PLAN.md`). Step 9 (2026-12-08) fixed an fd leak that stopped reconnects.
 
 ## Running it
 
@@ -10,7 +10,7 @@ linux/install/install.sh --disable-conflicting   # once: module config, user ser
 phonecam status                                  # what the installed service is doing
 journalctl --user -u phonecam -f                 # the installed service's log
 systemctl --user stop phonecam                   # before running the tests (they need the camera free)
-cd linux && python3 -m unittest discover -s tests -t .   # 38 tests, ~85 s
+cd linux && python3 -m unittest discover -s tests -t .   # 49 tests, ~3 min
 tools/fakephone                                  # phone side on 127.0.0.1:7341 (SIGUSR1 = 720p, SIGUSR2 = flip)
 python3 -m phonecam run --connect tcp://127.0.0.1:7341 --stats 5   # checkout service, fakephone (default: usbmux)
 python3 -m http.server 8734 -d tools             # then open http://localhost:8734/camtest.html
@@ -23,14 +23,16 @@ installed one is running (exit 3); stop the installed one first.
 ## Shape
 
 ```
-             ┌─────────────── one long-lived Gst.Pipeline (never leaves PLAYING) ───────────────┐
-placeholder: │ videotestsrc(1 frame) → textoverlay → videoconvert → imagefreeze is-live ──┐      │
-             │                                                                compositor ──┼──→ capsfilter (YUY2 1920×1080 30/1,
-live branch: │ appsrc → h264parse → vah264dec → queue → vapostproc (GPU) ──→ caps ──────┘      │    colorimetry pinned) → queue → v4l2sink
-(a bin per   │   fallback: avdec_h264 → videoconvertscale                                       │
- connection) └───────────────────────────────────────────────────────────────────────────────────┘
-receiver thread: TCP (later usbmux) → PROTOCOL.md framing → appsrc push-buffer
-main thread:     GLib loop: bus, 100 ms tick (hold/retire), all topology changes
+             ┌─────────────── one long-lived Gst.Pipeline (never leaves PLAYING) ──────────────────────┐
+placeholder: │ videotestsrc(1 frame) → textoverlay → videoconvert → imagefreeze is-live ───────────┐     │
+             │                                                                        compositor ──┼──→ capsfilter (YUY2 1920×1080 30/1,
+live lane:   │ funnel → queue → vapostproc (GPU) → YUY2 BT.601 → relabel → caps ──(alpha 0/1)─┘     │    colorimetry pinned) → queue → v4l2sink
+             │   ↑  (videoconvertscale when there is no vapostproc)                                   │
+per          │ [appsrc → h264parse → vah264dec] one bin per connection on a funnel request pad         │
+connection:  │   fallback decoder: avdec_h264                                                         │
+             └────────────────────────────────────────────────────────────────────────────────────────┘
+receiver thread: usbmux (or TCP) → PROTOCOL.md framing → appsrc push-buffer
+main thread:     GLib loop: bus, 100 ms tick (hold, branch cleanup), all topology changes
 ```
 
 Why `compositor` (with `force-live`) and not `input-selector`:
@@ -38,17 +40,30 @@ Why `compositor` (with `force-live`) and not `input-selector`:
 - Output timing comes from the pipeline clock, not from the phone. The phone runs 24–30 fps, stalls, or
   disappears; the sink still gets exactly 30 fps.
 - An aggregator pad with no new data repeats its last buffer, so the 2 s "hold last frame" is free.
-- A branch is a bin on a request pad: add it on connect, release it after the hold. The sink and the
-  placeholder never see a flush, caps change or state change. The decoder gets fresh state per connection.
+- Only the decoder is per connection: a bin on a funnel request pad, added on connect and removed when the
+  connection ends. The lane, sink and placeholder never see a flush, caps change or state change. The
+  decoder gets fresh state per connection.
+- Why the converter is in the long-lived lane (2026-12-08): GStreamer 1.24.2's VA plugin leaks dmabuf fds
+  every time an element starts, 16 per vapostproc and 1 per vah264dec, even when the same element is
+  restarted (`vah264dec ! vapostproc` reproduces it in a 3-element pipeline). With vapostproc in each
+  connection's bin the service hit its 1024-fd soft limit after ~40 connections; after that usbmuxd
+  connects, new branches and the status socket all failed. A lane fed by successive decoders through a
+  funnel leaks 1 fd per connection (1080p and 720p alternating too). Putting vapostproc after the
+  compositor also stopped the leak, but it then converted the placeholder 30 times a second: idle went from
+  7% to 21% of a core, live from 19% to 34%. The lane costs the same as before: idle 8%, live 19%.
 
 Rules implemented in `phonecam/pipeline.py`:
 
 - Live buffers are restamped to "now" on the way out of the branch, so the compositor shows the newest
   decoded frame on its next tick (≤ 1 frame added latency).
-- Placeholder returns when 2 s have passed since the branch's last *decoded* frame. Clean close and silent
-  stall converge on the same rule, and the frozen frame never shows for longer than 2 s.
-- A newer branch retires older ones when the compositor *consumes* its first frame (`buffer-consumed`),
-  not when it is decoded. Retiring at decode left one tick of placeholder on every quick reconnect.
+- Placeholder returns when 2 s have passed since the lane's last frame: the lane pad's alpha goes to 0.
+  Clean close and silent stall converge on the same rule, and the frozen frame never shows for longer than 2 s.
+- The lane pad's alpha changes only on the compositor's thread (a probe on its src pad applies a target the
+  main thread and the lane set). Changed from the main thread it raced the compositor's "this pad covers the
+  ones below" check, and one black frame went out at the end of a hold (caught by
+  `test_every_hold_ends_straight_on_the_placeholder`).
+- A new connection's bin retires the previous one at once; the lane keeps showing the last frame until
+  the new decoder's first frame, so a quick reconnect never shows the placeholder.
 - A branch that decodes nothing within 5 s of receiving data is retired. An error from the VA decoder
   switches the service to `avdec_h264` for the rest of the run. Errors inside a branch only kill that
   branch; errors elsewhere are fatal (exit non-zero, systemd restarts).
@@ -73,6 +88,8 @@ Rules implemented in `phonecam/pipeline.py`:
 
 Measured on this laptop (service process, % of one core): placeholder 8%, live 1080p30 on VA-API +
 vapostproc 14–21% (including the 709->601 conversion), live on the software fallback ~70%. A branch is on screen 65–140 ms after the phone connects.
+Re-measured 2026-12-08 with the real iPhone stream (lane design): idle 8%, live 19%; on screen 112–131 ms
+after each reconnect; 10 app background/foreground cycles added 10 fds.
 
 ## Steps
 
@@ -86,6 +103,7 @@ vapostproc 14–21% (including the 709->601 conversion), live on the software fa
 | 6 | Status: the service rebuilds a JSON snapshot every second (5 s rate window) and serves it on `$XDG_RUNTIME_DIR/phonecam.sock` (0600, one JSON line per connection). `phonecam status [--json]` shows mode, fps out/received/decoded, Mbps, round trip (laptop now PINGs every 1 s), keyframe-gate drops, connections, decoder, module version. A second service refuses to start while one answers on the socket; stale sockets are replaced | `tests/test_status.py`: rate meter, formatting, end to end against fakephone (connect, flip, unplug, second instance, stale socket, SIGTERM cleanup) | done |
 | 7 | Install: `install/install.sh` puts modprobe, modules-load and depmod configs in place (depmod override prefers the kernel's v4l2loopback 0.15.3 over the 0.12 dkms build that Iriun's package depends on), refuses on other v4l2loopback configs unless `--disable-conflicting` (renames, never deletes; `--uninstall` restores), installs a user service (`Restart=always`). The service warns if the module is older than 0.13 | `tests/test_install.py`: full install/rerun/uninstall in a temp root, dry run, modprobe and depmod reading our configs | done on this laptop 2026-11-25; reboot check pending |
 | 8 | Hardening: `vapostproc` on the GPU (done), colour (done, see open items), lag measurement, cold-boot test | manual + browser | started |
+| 9 | Long-running robustness (2026-12-08, after the installed service stopped reconnecting at ~23 h with "Too many open files"): retired branches are freed (a pad probe and a signal handler held bound methods of the branch: a cycle through C), converter moved into a long-lived lane (VA dmabuf leak, see Shape), the service raises its soft fd limit to 65536, the status thread survives accept errors, an unexpected error in one connection no longer ends reconnecting, `phonecam status` shows open files | `tests/test_leaks.py` (branches freed; fds per connection ≤ 1.6, VA and CPU), `test_every_hold_ends_straight_on_the_placeholder`, `test_server_survives_accept_errors`, CPU-mode variants of lifecycle and colour tests; real phone: 10 reconnects, +10 fds | done; `test_v4l2.py` and the Firefox check pending (Firefox had the device open overnight) |
 
 ## Open items
 
