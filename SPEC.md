@@ -110,7 +110,7 @@ A small background service, `iceperch`, starts at login and owns the virtual cam
 **What it does**
 
 1. Creates one v4l2loopback device named "iPhone Camera" with `exclusive_caps=1`, set up once in `/etc/modprobe.d/`.
-2. Immediately writes a placeholder frame to it (a dark grey 1080p frame reading "iPhone not connected") at 30 fps. To every app, the camera always exists.
+2. Immediately writes a placeholder frame to it at 30 fps: the penguin-on-the-ice artwork reading "Waiting for iPhone… Plug it in and open Iceperch." (`brand/placeholder-1920x1080.png`, shipped in the package as `linux/iceperch/placeholder.png`, decoded once and converted to the fixed 1920×1080 YUY2 output with the same BT.601 values as live video). To every app, the camera always exists.
 3. Watches for the phone: `usbmuxd` reports a trusted iPhone plugged in (Avahi on Wi-Fi, after v1). It connects to whichever is available, preferring USB.
 4. Decodes the H.264 stream using the laptop's Intel graphics hardware (VA-API on the 11th-gen Iris Xe), falling back to software decoding. It converts to one fixed format and writes frames to the camera.
 5. On a dropped connection: holds the last good frame for 2 seconds, then switches to the placeholder, keeps reconnecting, and resumes. Video apps never notice.

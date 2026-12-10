@@ -1,6 +1,6 @@
 """The always-open virtual camera: one long-lived GStreamer pipeline.
 
-    placeholder:  videotestsrc(1 frame) → textoverlay → videoconvert → imagefreeze(is-live) ───────┐
+    placeholder:  placeholder.png → pngdec → videoconvert (BT.601) → imagefreeze(is-live) ─────────┐
     live lane:    funnel → queue → vapostproc → YUY2 BT.601 1080p (alpha 0 until live) ────────────┤ compositor(force-live)
                     ↑                                                                               └→ YUY2 1920x1080 30/1 → v4l2sink
     per connection: [appsrc → h264parse → decoder] bin on a funnel request pad
@@ -84,8 +84,9 @@ HOLD_S = 2.0               # SPEC: hold the last live frame 2 s, then placeholde
 NO_OUTPUT_TIMEOUT_S = 5.0  # data arriving but nothing decoded for this long -> decoder failure
 LIVE_RECENT_S = 0.25       # a frame newer than this counts as "live" (vs "held") in status
 
-PLACEHOLDER_TEXT = "iPhone not connected"
-PLACEHOLDER_ARGB = 0xFF2B2B2B  # dark grey
+# The "no phone" frame: 1920x1080 artwork shipped inside the package (a copy of
+# brand/placeholder-1920x1080.png), decoded once and repeated.
+PLACEHOLDER_PNG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "placeholder.png")
 CAMERA_LABEL = "iPhone Camera"
 
 DECODERS = ("vah264dec", "avdec_h264")
@@ -279,12 +280,12 @@ class OutputPipeline:
             f"! capsfilter name=outcaps caps=\"{out_caps()}\" "
             f"! queue name=outq max-size-buffers=2 max-size-bytes=0 max-size-time=0 leaky=downstream "
             f"! {sink_desc} "
-            # Placeholder: render one frame once, then repeat it as a live stream (near-zero CPU).
-            f"videotestsrc num-buffers=1 pattern=solid-color foreground-color={PLACEHOLDER_ARGB} "
-            f"! video/x-raw,format=I420,width={WIDTH},height={HEIGHT},framerate={FPS}/1 "
-            f"! textoverlay text=\"{PLACEHOLDER_TEXT}\" font-desc=\"Sans 40\" valignment=center "
-            f"halignment=center shaded-background=false "
-            f"! videoconvert ! capsfilter name=phcaps caps=\"{branch_caps()}\" "
+            # Placeholder: decode the PNG once, convert it once, then repeat it as a live stream (near-zero
+            # CPU). Like the live lane, its RGB becomes BT.601 values relabelled to the device's colorimetry.
+            f"filesrc location=\"{PLACEHOLDER_PNG}\" ! pngdec ! videoconvert "
+            f"! capsfilter caps=\"{branch_caps(VALUES_COLORIMETRY)}\" "
+            f"! capssetter name=phrelabel caps=\"video/x-raw,colorimetry={DEFAULT_COLORIMETRY}\" join=true replace=false "
+            f"! capsfilter name=phcaps caps=\"{branch_caps()}\" "
             f"! imagefreeze is-live=true ! video/x-raw,framerate={FPS}/1 ! mix.sink_0 "
             # Live lane: decoders come and go in front of the funnel; the rest stays up.
             f"funnel name=lanein forward-sticky-events=true "
@@ -340,8 +341,9 @@ class OutputPipeline:
                 raise RuntimeError(f"{self.device}: {e}") from None
             self.pipeline.get_by_name("outcaps").set_property("caps", Gst.Caps.from_string(out_caps(self.colorimetry)))
             self.pipeline.get_by_name("phcaps").set_property("caps", Gst.Caps.from_string(branch_caps(self.colorimetry)))
-            self.pipeline.get_by_name("relabel").set_property(
-                "caps", Gst.Caps.from_string(f"video/x-raw,colorimetry={self.colorimetry}"))
+            for relabel in ("relabel", "phrelabel"):
+                self.pipeline.get_by_name(relabel).set_property(
+                    "caps", Gst.Caps.from_string(f"video/x-raw,colorimetry={self.colorimetry}"))
             self.pipeline.get_by_name("lanecaps").set_property("caps", Gst.Caps.from_string(branch_caps(self.colorimetry)))
         self._pin_timeline_to_monotonic_clock()
         ret = self.pipeline.set_state(Gst.State.PLAYING)

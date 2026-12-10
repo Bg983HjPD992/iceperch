@@ -126,7 +126,7 @@ gi.require_version("Gst", "1.0")
 from gi.repository import Gst
 Gst.init(None)
 need = {"v4l2sink": "gstreamer1.0-plugins-good", "compositor": "gstreamer1.0-plugins-base",
-        "imagefreeze": "gstreamer1.0-plugins-good", "h264parse": "gstreamer1.0-plugins-bad",
+        "imagefreeze": "gstreamer1.0-plugins-good", "pngdec": "gstreamer1.0-plugins-good", "h264parse": "gstreamer1.0-plugins-bad",
         "capssetter": "gstreamer1.0-plugins-good", "avdec_h264": "gstreamer1.0-libav",
         "videoconvertscale": "gstreamer1.0-plugins-base", "textoverlay": "gstreamer1.0-plugins-base"}
 print(" ".join(sorted({pkg for el, pkg in need.items() if Gst.ElementFactory.find(el) is None})))
