@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build phonecam, install it on the iPhone and launch it. Run from anywhere. The phone may be on USB or,
+# Build Iceperch, install it on the iPhone and launch it. Run from anywhere. The phone may be on USB or,
 # once paired, on the same Wi-Fi (e.g. plugged into the Linux laptop for testing).
 #   ios/run.sh            build + install + launch
 #   ios/run.sh build      build only
@@ -24,4 +24,4 @@ xcodebuild -project phonecam.xcodeproj -scheme phonecam -configuration Debug \
 APP="$DD/Build/Products/Debug-iphoneos/phonecam.app"
 
 xcrun devicectl device install app --device "$DEVICE" "$APP"
-xcrun devicectl device process launch --terminate-existing --device "$DEVICE" dev.k7q2.phonecam
+xcrun devicectl device process launch --terminate-existing --device "$DEVICE" com.iceperch.app

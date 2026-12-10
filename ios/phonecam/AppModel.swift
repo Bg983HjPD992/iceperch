@@ -82,7 +82,7 @@ final class AppModel {
             camera.start { ok in
                 Task { @MainActor in
                     self.cameraDenied = !ok
-                    if !ok { self.status = "Camera access needed"; self.detail = "Settings → phonecam → Camera" }
+                    if !ok { self.status = "Camera access needed"; self.detail = "Settings → Iceperch → Camera" }
                 }
             }
             wake()
@@ -121,7 +121,7 @@ final class AppModel {
 
     private func setHot(_ hot: Bool, why: String) {
         guard hot != camera.state.hot else { return }
-        NSLog("phonecam: %@: %@", why, hot ? "stepping down to 1280x720" : "back to 1920x1080")
+        NSLog("Iceperch: %@: %@", why, hot ? "stepping down to 1280x720" : "back to 1920x1080")
         camera.setHot(hot)
     }
 

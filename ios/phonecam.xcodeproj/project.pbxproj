@@ -175,8 +175,8 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = phonecam;
-				INFOPLIST_KEY_NSCameraUsageDescription = "phonecam streams this camera to your laptop over the USB cable.";
+				INFOPLIST_KEY_CFBundleDisplayName = Iceperch;
+				INFOPLIST_KEY_NSCameraUsageDescription = "Iceperch streams this camera to your laptop over the USB cable.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UIStatusBarHidden = YES;
@@ -186,7 +186,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = dev.k7q2.phonecam;
+				PRODUCT_BUNDLE_IDENTIFIER = com.iceperch.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = NO;
 				SWIFT_VERSION = 6.0;
@@ -201,8 +201,8 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = phonecam;
-				INFOPLIST_KEY_NSCameraUsageDescription = "phonecam streams this camera to your laptop over the USB cable.";
+				INFOPLIST_KEY_CFBundleDisplayName = Iceperch;
+				INFOPLIST_KEY_NSCameraUsageDescription = "Iceperch streams this camera to your laptop over the USB cable.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UIStatusBarHidden = YES;
@@ -212,7 +212,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = dev.k7q2.phonecam;
+				PRODUCT_BUNDLE_IDENTIFIER = com.iceperch.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = NO;
 				SWIFT_VERSION = 6.0;

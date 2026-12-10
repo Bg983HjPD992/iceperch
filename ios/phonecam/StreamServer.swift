@@ -170,7 +170,7 @@ final class StreamServer: @unchecked Sendable {
 
     fileprivate func clientWantsKeyframe() { onKeyframeRequest() }
 
-    fileprivate func log(_ message: String) { NSLog("phonecam: %@", message) }
+    fileprivate func log(_ message: String) { NSLog("Iceperch: %@", message) }
 }
 
 /// One connected laptop: HELLO first, PING every 1 s, PONG replies, KEYFRAME_REQ hook.

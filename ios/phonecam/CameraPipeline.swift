@@ -117,7 +117,7 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         output.setSampleBufferDelegate(self, queue: outputQueue)
         guard session.canAddOutput(output) else {
             session.commitConfiguration()
-            NSLog("phonecam: cannot add video output")
+            NSLog("Iceperch: cannot add video output")
             return false
         }
         session.addOutput(output)
@@ -130,7 +130,7 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
     private func apply(camera: Position, orientation requested: Mounting, initial: Bool = false) -> Bool {
         let position: AVCaptureDevice.Position = camera == .rear ? .back : .front
         guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position) else {
-            NSLog("phonecam: no %@ wide-angle camera", camera.rawValue)
+            NSLog("Iceperch: no %@ wide-angle camera", camera.rawValue)
             return false
         }
         session.beginConfiguration()
@@ -139,7 +139,7 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         if input?.device != device {
             if let input { session.removeInput(input) }
             guard let newInput = try? AVCaptureDeviceInput(device: device), session.canAddInput(newInput) else {
-                NSLog("phonecam: cannot add %@ camera input", camera.rawValue)
+                NSLog("Iceperch: cannot add %@ camera input", camera.rawValue)
                 return false
             }
             session.addInput(newInput)
@@ -149,7 +149,7 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
 
         let orientation = forcedOrientation ?? (initial ? mounting(for: captureAngle) : requested)
         guard let format = Self.pickFormat(device, portrait: orientation == .portrait) else {
-            NSLog("phonecam: no suitable format for %@ %@", camera.rawValue, orientation.rawValue)
+            NSLog("Iceperch: no suitable format for %@ %@", camera.rawValue, orientation.rawValue)
             return false
         }
         do {
@@ -162,7 +162,7 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
             Self.tuneImageQuality(device, format: format)
             device.unlockForConfiguration()
         } catch {
-            NSLog("phonecam: lockForConfiguration failed: %@", String(describing: error))
+            NSLog("Iceperch: lockForConfiguration failed: %@", String(describing: error))
             return false
         }
 
@@ -181,7 +181,7 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
             cropToPortraitStrip = orientation == .portrait
             _changed = true
         }
-        NSLog("phonecam: %@ camera, %@, format %@", camera.rawValue, orientation.rawValue, format.description)
+        NSLog("Iceperch: %@ camera, %@, format %@", camera.rawValue, orientation.rawValue, format.description)
         return true
     }
 
@@ -203,7 +203,7 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         }
         // Dim room -> longer exposure (down to 24 fps above), not the gain-raising low-light boost.
         if device.isLowLightBoostSupported { device.automaticallyEnablesLowLightBoostWhenAvailable = false }
-        NSLog("phonecam: image: video HDR %@, frame rate %d-%d fps",
+        NSLog("Iceperch: image: video HDR %@, frame rate %d-%d fps",
               format.isVideoHDRSupported ? "on" : "unsupported",
               device.activeVideoMaxFrameDuration.timescale, device.activeVideoMinFrameDuration.timescale)
     }

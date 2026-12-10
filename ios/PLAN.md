@@ -8,8 +8,8 @@ Status as of 2026-12-09: steps 1–3, 5 and 6 done; step 7 built, image checks b
 The laptop service is the client from `PROTOCOL.md`, running as a systemd user service:
 
 - It watches usbmuxd. When the iPhone is plugged into the **Linux laptop**, it Connects to device port
-  **7341** about once a second. While nothing listens there, `phonecam status` says
-  "iPhone plugged in, but the phonecam app is not open". That was checked against the real 14 Pro on
+  **7341** about once a second. While nothing listens there, `iceperch status` says
+  "iPhone plugged in, but the Iceperch app is not open". That was checked against the real 14 Pro on
   2026-11-25. The phone has already trusted the Linux laptop.
 - After HELLO it sends **KEYFRAME_REQ** and drops FRAMEs until the first keyframe. It sends a keyframe request
   again after every FORMAT.
@@ -20,7 +20,7 @@ The laptop service is the client from `PROTOCOL.md`, running as a systemd user s
   B-frames. A 1280×720 stream after a FORMAT is scaled up on the laptop; the camera apps never notice.
 - **Colour:** send standard **BT.709, video (limited) range**, tagged as such in the SPS VUI. The laptop converts
   to BT.601 for Firefox itself. Don't "fix" colour on the phone.
-- `HELLO`/`FORMAT` fields are merged and shown by `phonecam status` (device, camera, size, fps).
+- `HELLO`/`FORMAT` fields are merged and shown by `iceperch status` (device, camera, size, fps).
 
 `linux/tools/fakephone` is a reference phone in ~250 lines of Python. It's the quickest way to see exactly
 which bytes go out and in what order (HELLO first, FORMAT before the IDR that follows a change, PING cadence).
@@ -30,11 +30,11 @@ which bytes go out and in what order (HELLO first, FORMAT before the IDR that fo
 1. Build and install from the Mac with the phone plugged into the Mac (`xcodebuild`, or Xcode). Free Apple
    ID signing: the app expires after 7 days; reinstall.
 2. Protocol checks **on the Mac**: macOS has its own usbmuxd at `/var/run/usbmuxd`, with the same wire format.
-   `linux/phonecam/protocol.py` and `linux/phonecam/usbmux.py` are stdlib-only Python. A small
+   `linux/iceperch/protocol.py` and `linux/iceperch/usbmux.py` are stdlib-only Python. A small
    `tools/phoneprobe` (step 2) can connect to the app over the cable from the Mac, validate the stream and
    dump it to a `.h264` file for `ffplay`/`ffprobe`. macOS's system Python may be 3.9; those modules use
    `from __future__ import annotations` but check them on the Mac's version.
-3. Video checks **on Linux**: move the cable to the Linux laptop and open the app. `phonecam status` should
+3. Video checks **on Linux**: move the cable to the Linux laptop and open the app. `iceperch status` should
    show live, then check the camera in **Firefox** (the user's meeting browser; Chrome second). The user does
    this by hand and reports back, unless the Mac session can SSH to the laptop (ask the user).
 
@@ -43,7 +43,7 @@ which bytes go out and in what order (HELLO first, FORMAT before the IDR that fo
 | # | Step | Check | State |
 |---|------|-------|-------|
 | 1 | Xcode project in `ios/` (SwiftUI, iOS 17+ (was 27 until 2026-12-09), one screen, bundle id to agree with the user), signs with the free Apple ID, builds and installs from the command line. Camera permission string. Screen stays on (`isIdleTimerDisabled`) | `xcodebuild` build + install onto the phone; app opens | done 2026-12-08 |
-| 2 | Stream server: `NWListener` on TCP 7341, one client (a second is closed), PROTOCOL.md framing in Swift, HELLO on connect, PING every 1 s, PONG replies, KEYFRAME_REQ hook. Swift unit tests for the framer. Plus `tools/phoneprobe` on the Mac | Swift tests; phoneprobe over USB from the Mac sees HELLO and PINGs; on Linux, `phonecam status` changes from "app is not open" to connecting / no frames || Mac done 2026-12-08 (12 Swift tests; phoneprobe: HELLO, PINGs 1.00 s apart, RTT ~2 ms, second client refused, silent laptop dropped after 4 s). Linux 2026-12-08: `phonecam status` shows the phone connected with HELLO's device/camera/size and a 1.6 ms round trip, reconnecting every ~2 s as expected with no frames |
+| 2 | Stream server: `NWListener` on TCP 7341, one client (a second is closed), PROTOCOL.md framing in Swift, HELLO on connect, PING every 1 s, PONG replies, KEYFRAME_REQ hook. Swift unit tests for the framer. Plus `tools/phoneprobe` on the Mac | Swift tests; phoneprobe over USB from the Mac sees HELLO and PINGs; on Linux, `iceperch status` changes from "app is not open" to connecting / no frames || Mac done 2026-12-08 (12 Swift tests; phoneprobe: HELLO, PINGs 1.00 s apart, RTT ~2 ms, second client refused, silent laptop dropped after 4 s). Linux 2026-12-08: `iceperch status` shows the phone connected with HELLO's device/camera/size and a 1.6 ms round trip, reconnecting every ~2 s as expected with no frames |
 | 3 | Capture + encode: `AVCaptureSession`, rear physical wide camera (`builtInWideAngleCamera`, never the virtual multi-camera), 1080p30, stabilization off. `VTCompressionSession` H.264: RealTime, `EnableLowLatencyRateControl`, AllowFrameReordering=false, keyframe every 2 s and on request, ~25 Mbps, BT.709 tags. AVCC→Annex B, SPS/PPS before every IDR, `pts_us` = capture time | phoneprobe dump plays in ffplay; `ffprobe` shows no B-frames and SPS/PPS per IDR; **on Linux: live video in Firefox** || Mac done 2026-12-08: phoneprobe 30.0 fps, IDR every 2.00 s with SPS/PPS, slices I/P only, SPS Constrained High 4.0 1920x1080 BT.709 (1/1/1) video range; an IDR decodes with VideoToolbox. Firefox pending |
 | 4 | Milestone 1 tests: sharpness vs Iriun side by side; lag via the clap test (film screen + clap with another phone, target < 150 ms) | manual, user | |
 | 5 | Orientation: landscape = 1080p full frame; portrait = 4K capture, centre 16:9 crop, scaled to 1920×1080. FORMAT + IDR on change. Tap preview = flip front/rear (remembered). Dim to black overlay after 10 s, tap wakes. Status line: "Waiting for laptop" / "Live via USB" | on Linux: rotate the phone and flip the camera while Firefox is open; the camera never drops || built 2026-12-09. Checked over SSH: portrait (4K, centre crop, scaled) upright and sharp; front camera; HELLO/FORMAT carry camera + orientation; 30 fps, no problems. 2026-12-09, by hand (user): rotation, tap to flip and dimming all work |
@@ -52,7 +52,7 @@ which bytes go out and in what order (HELLO first, FORMAT before the IDR that fo
 
 ## Building (step 1 notes)
 
-- Bundle id **`dev.k7q2.phonecam`** (deliberately anonymous; agreed with the user). Display name "phonecam".
+- Bundle id **`com.iceperch.app`** (was `dev.k7q2.phonecam` before the 2026-12-10 rename; final once uploaded to App Store Connect). Display name "Iceperch".
 - `ios/run.sh` builds for the plugged-in phone, installs and launches; `ios/run.sh build` builds only.
   It reads the signing team id from `ios/.team` (git-ignored, one line): the free personal team is tied to
   the user's Apple ID, so it stays out of the repo, which will be public.
@@ -74,7 +74,7 @@ which bytes go out and in what order (HELLO first, FORMAT before the IDR that fo
 - The server runs only while the scene is active (iOS kills sockets in the background) and restarts on return.
 - The phone drops a laptop it has not heard from for 4 s (the laptop PINGs every 1 s), so a cable pulled
   mid-connection cannot leave the one client slot taken.
-- `ios/tools/phoneprobe` (Python 3.9+, uses `linux/phonecam/protocol.py` and `usbmux.py`) probes the app
+- `ios/tools/phoneprobe` (Python 3.9+, uses `linux/iceperch/protocol.py` and `usbmux.py`) probes the app
   over the Mac's usbmuxd: HELLO, PING cadence, round trip, second-client refusal, and from step 3 the frames
   (Annex B, SPS/PPS before each IDR, keyframe gap, fps, Mbps; `-o out.h264` for ffplay/ffprobe).
 
@@ -109,7 +109,7 @@ which bytes go out and in what order (HELLO first, FORMAT before the IDR that fo
   app leaves the foreground.
 - Hidden debug overrides (launch arguments, not settings): `-phonecamForceOrientation portrait|landscape`, and
   `-camera front|rear` (the remembered choice, from the argument domain). Pass them with
-  `xcrun devicectl device process launch --console --device <udid> dev.k7q2.phonecam -- -camera front`
+  `xcrun devicectl device process launch --console --device <udid> com.iceperch.app -- -camera front`
   (`--console` keeps the app attached; in zsh split a variable with `${=args}`).
 - Remote testing without moving the cable: with the phone on the Linux laptop, the Mac still sees it over
   Wi-Fi ("available (paired)"): `ios/run.sh` installs and launches over the network, `devicectl` can send the

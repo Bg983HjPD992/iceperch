@@ -82,7 +82,7 @@ final class VideoEncoder: @unchecked Sendable {
             self?.emit(sample, pts: pts)
         }
         if status != noErr {
-            NSLog("phonecam: encode failed (%d); rebuilding the encoder", status)
+            NSLog("Iceperch: encode failed (%d); rebuilding the encoder", status)
             invalidate()
         }
     }
@@ -96,7 +96,7 @@ final class VideoEncoder: @unchecked Sendable {
             encoderSpecification: spec, imageBufferAttributes: nil, compressedDataAllocator: nil,
             outputCallback: nil, refcon: nil, compressionSessionOut: &session)
         guard status == noErr, let session else {
-            NSLog("phonecam: VTCompressionSessionCreate failed (%d)", status)
+            NSLog("Iceperch: VTCompressionSessionCreate failed (%d)", status)
             return nil
         }
         let props: [CFString: Any] = [
@@ -115,10 +115,10 @@ final class VideoEncoder: @unchecked Sendable {
         ]
         for (key, value) in props {
             let s = VTSessionSetProperty(session, key: key, value: value as CFTypeRef)
-            if s != noErr { NSLog("phonecam: encoder property %@ not set (%d)", key as String, s) }
+            if s != noErr { NSLog("Iceperch: encoder property %@ not set (%d)", key as String, s) }
         }
         VTCompressionSessionPrepareToEncodeFrames(session)
-        NSLog("phonecam: encoder ready %dx%d@%d, %d bit/s", width, height, fps, bitrate)
+        NSLog("Iceperch: encoder ready %dx%d@%d, %d bit/s", width, height, fps, bitrate)
         return session
     }
 
@@ -165,7 +165,7 @@ final class VideoEncoder: @unchecked Sendable {
             let ptsUs = UInt64(max(0, CMTimeGetSeconds(pts) * 1_000_000))
             onOutput(Output(annexB: annexB, keyframe: keyframe, ptsUs: ptsUs))
         } catch {
-            NSLog("phonecam: AVCC to Annex B failed: %@", String(describing: error))
+            NSLog("Iceperch: AVCC to Annex B failed: %@", String(describing: error))
         }
     }
 }
