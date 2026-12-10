@@ -17,11 +17,11 @@ DD="${PHONECAM_DERIVED_DATA:-$HOME/Library/Developer/Xcode/DerivedData/phonecam-
 
 xcodebuild -project phonecam.xcodeproj -scheme phonecam -configuration Debug \
   -destination "id=$DEVICE" -derivedDataPath "$DD" \
-  -allowProvisioningUpdates DEVELOPMENT_TEAM="$TEAM" build -quiet
+  -allowProvisioningUpdates -allowProvisioningDeviceRegistration DEVELOPMENT_TEAM="$TEAM" build -quiet
 
 [ "${1:-}" = build ] && exit 0
 
 APP="$DD/Build/Products/Debug-iphoneos/phonecam.app"
 
 xcrun devicectl device install app --device "$DEVICE" "$APP"
-xcrun devicectl device process launch --terminate-existing --device "$DEVICE" com.iceperch.app
+xcrun devicectl device process launch --terminate-existing --device "$DEVICE" com.iceperch.webcam

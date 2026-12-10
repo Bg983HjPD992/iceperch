@@ -52,7 +52,8 @@ which bytes go out and in what order (HELLO first, FORMAT before the IDR that fo
 
 ## Building (step 1 notes)
 
-- Bundle id **`com.iceperch.app`** (was `dev.k7q2.phonecam` before the 2026-12-10 rename; final once uploaded to App Store Connect). Display name "Iceperch".
+- Bundle id **`com.iceperch.webcam`** (was `dev.k7q2.phonecam`, then briefly `com.iceperch.app`, which the free signing team
+  registered first and still holds; final once uploaded to App Store Connect). Signed with the paid team (ID in `ios/.team`). Display name "Iceperch".
 - `ios/run.sh` builds for the plugged-in phone, installs and launches; `ios/run.sh build` builds only.
   It reads the signing team id from `ios/.team` (git-ignored, one line): the free personal team is tied to
   the user's Apple ID, so it stays out of the repo, which will be public.
@@ -109,7 +110,7 @@ which bytes go out and in what order (HELLO first, FORMAT before the IDR that fo
   app leaves the foreground.
 - Hidden debug overrides (launch arguments, not settings): `-phonecamForceOrientation portrait|landscape`, and
   `-camera front|rear` (the remembered choice, from the argument domain). Pass them with
-  `xcrun devicectl device process launch --console --device <udid> com.iceperch.app -- -camera front`
+  `xcrun devicectl device process launch --console --device <udid> com.iceperch.webcam -- -camera front`
   (`--console` keeps the app attached; in zsh split a variable with `${=args}`).
 - Remote testing without moving the cable: with the phone on the Linux laptop, the Mac still sees it over
   Wi-Fi ("available (paired)"): `ios/run.sh` installs and launches over the network, `devicectl` can send the

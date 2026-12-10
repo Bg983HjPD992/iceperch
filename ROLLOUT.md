@@ -17,7 +17,7 @@ in ice-fishing articles. Done 2026-12-10: USPTO search (no ICEPERCH mark), AUR a
 `iceperch` package), GitHub repo `iceperch` created.
 
 - **Domain:** iceperch.com. It will point at GitHub Pages once the site exists (no CNAME file in the repo yet).
-- **Bundle id:** `com.iceperch.app`. It can never change after the first App Store Connect upload.
+- **Bundle id:** `com.iceperch.webcam` (`com.iceperch.app` is held by the old free signing team). It can never change after the first App Store Connect upload.
 
 Still to do: reserve the name in App Store Connect, point iceperch.com at GitHub Pages when the site exists.
 

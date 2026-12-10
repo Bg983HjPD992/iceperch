@@ -28,7 +28,7 @@ project's state to date, the Mac setup, and the prompt that starts a Claude Code
 - The iOS app: everything in `ios/PLAN.md`.
 - On the Mac: build, check the icon in light/dark/tinted, then optionally rename the target/folders/PhonecamKit
   to Iceperch. (2026-12-10: the project was renamed to Iceperch; display name "Iceperch", bundle id
-  `com.iceperch.app`. The Xcode project, target, `ios/phonecam/` folder and `PhonecamKit` kept their names so
+  `com.iceperch.webcam` (first `com.iceperch.app`, held by the free team). The Xcode project, target, `ios/phonecam/` folder and `PhonecamKit` kept their names so
   the Mac build doesn't break. The new bundle id installs as a new app: delete the old "phonecam" one.)
 - Linux step 7's reboot check: after the next reboot, confirm the camera and service come back by themselves
   (`iceperch status`), then open the camera in Firefox. Do this on the Linux laptop, in that session.
