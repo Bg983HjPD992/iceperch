@@ -4,8 +4,18 @@ Written 2026-12-09, after v1 (USB only) was finished and tested on the Latitude 
 The goal is a version good enough to hand to strangers: it works on Linux machines other than the one it
 was built on, and it does more without adding a single setting.
 
+Revised 2026-12-10 after the security review of v1 and the decision to add a Pro tier:
+
+- **Pairing moves out of the Wi-Fi milestone, into 1.1, and covers USB too.** The review found that the phone's
+  port has no authentication, so another app on the same phone could read the stream. That is tolerable
+  for camera-only v1 (and is stated in PRIVACY.md) but not once a microphone exists.
+- **The microphone is free for everyone**, on USB and Wi-Fi, and has an on/off switch on the phone.
+- **Wi-Fi is the Pro feature**: a one-time unlock in the iPhone app. Everything else stays free.
+
 The product rules in CLAUDE.md still hold. Every feature below either decides something automatically or
-removes a step for the user. Nothing here adds a control.
+removes a step for the user. v2 adds exactly three controls, each because the alternative is worse: a
+"Pair" confirmation (M4), a microphone switch (M5) and the Pro line with its trial, purchase and
+"Restore purchase" (M6).
 
 ## Who it is for
 
@@ -18,10 +28,26 @@ removes a step for the user. Nothing here adds a control.
 
 | Release | Contents | Who sees it |
 |---|---|---|
-| **1.1** (M1–M3) | Runs on other machines, pauses when idle, Live indicator, notifications, `iceperch doctor`, packages | The owner, plus a TestFlight beta of 5–20 people |
-| **2.0** (M4–M6) | Wi-Fi, phone microphone, automatic framing and lens choice | Public launch (see ROLLOUT.md) |
+| **1.1** (M1–M5) | Runs on other machines, pauses when idle, Live indicator, notifications, `iceperch doctor`, packages, pairing, phone microphone over USB | The owner, plus a TestFlight beta of 5–20 people |
+| **2.0** (M6–M7) | Wi-Fi (Pro, with a free trial), automatic framing and lens choice | Public launch (see ROLLOUT.md) |
 
-Nothing goes public before 2.0 passes the M7 checks. 1.1 is a private beta whose job is to find hardware
+Decided 2026-12-10: the microphone goes into the 1.1 beta over USB, to get feedback from real calls
+(echo, sync, the switch) before Wi-Fi exists. Pairing comes with it, since audio is never sent unpaired.
+
+What is free and what is Pro in 2.0:
+
+| | Free | Pro (one-time unlock) |
+|---|---|---|
+| Camera over USB, 1080p, both cameras, portrait or landscape | yes | yes |
+| Pairing and the authenticated connection | yes | yes |
+| Phone microphone (USB) | yes | yes |
+| Automatic framing and lens choice | yes | yes |
+| Camera and microphone over Wi-Fi, automatic USB/Wi-Fi switching | no | yes |
+
+The free version must never feel cut down: nothing is watermarked, capped or nagged. Pro is offered in one
+place only (see M6).
+
+Nothing goes public before 2.0 passes the M8 checks. 1.1 is a private beta whose job is to find hardware
 and distros the owner doesn't have.
 
 ## Milestones
@@ -54,7 +80,9 @@ v1 assumes Ubuntu 24.04, Intel graphics and v4l2loopback 0.15.3. That covers one
    under 1 s from the app opening the camera.
    PROTOCOL.md change (both sides in one commit, version bump in HELLO).
 2. **Live indicator on the phone.** A thin red border while a laptop app is actually viewing (between
-   RESUME and PAUSE), a neutral "Connected" line otherwise. No new controls.
+   RESUME and PAUSE), a neutral "Connected" line otherwise. No new controls. The security patch of
+   2026-12-10 already keeps a "● Live · tap to wake" line on the dimmed screen; this item replaces its
+   wording with the viewing/connected distinction, and the line must stay visible when dimmed.
 3. **Desktop notifications** (via `notify-send` / the freedesktop D-Bus API, ignored if unavailable): phone
    connected, phone disconnected (only if it was live), "phone is hot, dropped to 720p". Rate-limited.
 4. **`iceperch doctor`:** walks the chain and says in plain words what is wrong and what to type: module
@@ -76,30 +104,141 @@ v1 assumes Ubuntu 24.04, Intel graphics and v4l2loopback 0.15.3. That covers one
   App Store review notes explain the companion Linux service and give a reviewer a way to see it work
   (a short screen recording, since reviewers have no Linux machine).
 - App Store listing: the name may not contain "iPhone"; mention Linux in the subtitle and keywords.
-- PRIVACY.md is already written; add the local-network permission for M4.
+- PRIVACY.md is already written; update it with each of M4 (pairing closes the open-port caveat), M5
+  (microphone) and M6 (local network; purchases are handled by Apple, the developer still receives no
+  personal data; "the app makes no internet connections" needs rewording once StoreKit is in).
+- Add a privacy manifest (`PrivacyInfo.xcprivacy`) declaring the UserDefaults use (a required-reason API).
+  Apple has required it since 2024: it must be in the first TestFlight upload.
+- Sign Apple's Paid Applications agreement (banking and tax forms) early: in-app purchases cannot even be
+  tested in TestFlight without it, and approval can take days.
 - Test: install from each package on a clean VM; a TestFlight build installed by someone without a Mac
   works with a packaged service on their machine.
 
-**1.1 ships here** as a TestFlight beta plus GitHub pre-release packages.
+A first TestFlight build can go out here (camera only), so hardware and distro reports start coming in
+while M4 and M5 are built.
 
-### M4 — Wi-Fi
+### M4 — Pairing and an authenticated connection (free, USB included)
 
-As in SPEC.md milestone 4. Details to settle at the start of the milestone and record in PROTOCOL.md:
+This was part of the Wi-Fi milestone. It comes first now, and applies to USB, because of the review
+finding: loopback on the phone is shared by every app, so "it came through the cable" proves nothing.
 
-- **Pairing:** on the first USB session the laptop asks for a key (`PAIR_REQ`); the phone generates a
-  32-byte key, stores it in the Keychain against the laptop's id, and returns it. The laptop keeps it in
-  `~/.config/iceperch/` (0600). The phone shows "Paired with <hostname>"; a long press on that line
-  forgets all laptops (the one exception to "no controls", and only under the status line).
+- **Pairing needs a tap on the phone, and a matching code.** On the first USB session the laptop sends
+  `PAIR_REQ` with its id and hostname. The phone shows "Pair with <hostname>? Code 4821" and does nothing
+  until the user taps Pair. Without the tap, an app on the phone could pair itself. The phone cannot tell
+  the laptop's request from one sent by an app on the phone, and the hostname is whatever the requester
+  claims, so a well-timed fake prompt could look real. The code closes that: both sides derive a 4-digit
+  code from the exchange (a hash of both sides' nonces and public values), the laptop shows it in a desktop
+  notification and in `iceperch status`, and the prompt says to tap Pair only if the codes match. Then the phone generates a 32-byte key, stores it in the
+  Keychain against the laptop's id, and returns it (`PAIR_OK`). The laptop keeps it in
+  `~/.config/iceperch/` (0600).
+- **Every connection proves it holds the key**, on USB as well as Wi-Fi: challenge and response with HMAC
+  over both sides' nonces, before HELLO. The phone sends no video, audio or device details to a peer that
+  has not passed. USB traffic stays unencrypted after that (it never leaves the cable); the proof is what
+  matters there.
+- **Unpaired peers** get one thing only: the right to send `PAIR_REQ`. Rate-limit it (one prompt at a time,
+  a few seconds between prompts) so a hostile app cannot spam the screen.
+- The phone shows "Paired with <hostname>"; a long press on that line forgets all laptops.
+- **Upgrading from v1:** a 2.0 phone refuses a v1 service with a clear "update Iceperch on the laptop"
+  status, and the reverse. Bump `proto` to 2.
+- **Trusted phone on the laptop:** once paired, the service connects only to phones it holds a key for,
+  which also settles the review's "decodes video from any iPhone plugged in" point.
+- Test: phoneprobe without a key gets no HELLO and no frames; a fakephone-side test that a wrong key is
+  refused; pairing prompt appears once and survives an app restart; forget-all works.
+- Test also: a `PAIR_REQ` from a second client on the phone's loopback shows a code that matches nothing on
+  the laptop.
+- Have the handshake (including the pairing code) reviewed before the 1.1 beta goes out, and again with
+  M6's encryption.
+
+### M5 — Phone microphone (free)
+
+Needs M4: audio is only ever sent to a paired, authenticated laptop.
+
+- **A switch on the phone, off by default.** A small microphone button beside the status line (a tap
+  anywhere else still flips the camera). The phone decides, never the laptop. The choice is remembered,
+  like front/rear.
+- **Permission only when first switched on.** No `NSMicrophoneUsageDescription` prompt for people who never
+  use audio. If permission is denied the button shows it and points to Settings.
+- **Always visible when on:** a microphone icon in the status line and in the dimmed-screen line (iOS adds
+  its own orange dot).
+- A second virtual device, **"iPhone Microphone"**, provided by a PipeWire node the service creates (falls
+  back to a PulseAudio null sink plus monitor source). It is one more input in the meeting app's
+  microphone list. With the phone's switch off, the device stays present and silent, so apps don't lose it.
+- The phone captures 48 kHz mono, encodes Opus (or AAC-ELD if Opus is awkward on iOS), and sends 20 ms
+  packets as a new `AUDIO` message on the same connection: u64 `pts_us` plus one packet. About 32–64 kbit/s,
+  negligible beside the video. HELLO/FORMAT gain `"audio": "off" | "on"`.
+- **Echo, to verify early:** the phone's voice processing (`AVAudioSession` `.voiceChat`) gives noise
+  suppression and gain control, but it can only cancel sound the phone itself plays. It will not remove
+  the laptop's speakers. Rely on the meeting app's own echo cancellation and test with speakers on in
+  Firefox, Chrome, Zoom and Teams; say so in the README if any of them echoes.
+- Sync: audio and video share the phone's capture clock. The laptop delays audio to match video (video is
+  the slower path), aiming for lips within ±40 ms.
+- Audio is captured and sent only while the switch is on **and** something on the laptop reads the
+  microphone (same pause logic as M2).
+- Test: the clap test now checks sync as well as lag; 30 min in a Firefox call with no drift; switch off
+  mid-call gives silence within 100 ms and the mic indicator goes out; unpaired peer never receives AUDIO.
+- Beta questions to ask testers: any echo with speakers on (which app)? lips in sync? did you find the
+  switch, and did you ever leave it on by accident?
+
+**1.1 ships here** as a TestFlight beta plus GitHub pre-release packages: everything in M1–M5, USB only.
+
+### M6 — Wi-Fi (Pro)
+
+As in SPEC.md milestone 4, on top of M4's pairing. Details to settle at the start of the milestone and
+record in PROTOCOL.md:
+
+- **Service sandbox:** the user unit allows only Unix and netlink sockets (security fixes, 2026-12-10). Wi-Fi
+  needs AF_INET (and python-zeroconf needs it for discovery): add it, limited to the local network with
+  `IPAddressDeny=any` plus `IPAddressAllow=localhost link-local multicast` and the local subnets.
 - **Discovery:** the phone advertises `_iceperch._tcp` with Bonjour; the laptop browses with Avahi
   (`python-zeroconf` or `avahi-browse`). `NSLocalNetworkUsageDescription` and `NSBonjourServices` in the
   app. iOS shows its local-network prompt once.
-- **Encryption:** the Wi-Fi listener accepts only a connection that proves it holds the key (challenge and
-  response with HMAC), then every message is sealed with ChaCha20-Poly1305 using a per-session key derived
-  with HKDF from the pairing key and both sides' nonces. CryptoKit on the phone, `cryptography` on Linux.
-  USB stays unencrypted (it never leaves the cable). Have this part reviewed before shipping.
+- **Encryption:** after M4's proof, every message on Wi-Fi (video, audio and control) is sealed with
+  ChaCha20-Poly1305 using a per-session key derived with HKDF from the pairing key and both sides' nonces.
+  CryptoKit on the phone, `cryptography` on Linux (native code on both sides; the cost is well under 1% of
+  a core at these bitrates). USB stays unencrypted. Have this part reviewed before shipping.
 - **Adaptive bitrate (the hardest part):** the phone changes `AverageBitRate` on the fly between 4 and
   15 Mbps from send-queue depth and the PING round trip: drop fast (halve), climb slowly (+1 Mbps every few
   seconds of a clear queue). Step 6's frame dropping remains the backstop. Tune on real networks.
+- **Make each megabit go further:**
+  - Keyframes on demand on Wi-Fi (on `KEYFRAME_REQ`, after FORMAT, after a drop), not every 2 s: one
+    keyframe is 0.3–0.6 s of link at USB settings.
+  - Mark the connection as interactive video (`NWParameters.serviceClass`), so routers with Wi-Fi
+    priority queues favour it.
+  - A 20–50 ms jitter buffer on the laptop for Wi-Fi only, sized from measured jitter.
+  - HEVC on Wi-Fi if 4–8 Mbps H.264 does not look good enough: about half the bitrate for the same
+    picture, hardware on the phone, VA-API on Intel/AMD. Decide after measuring; it doubles the decoder matrix.
+  - UDP is out of scope for 2.0. Revisit only if TCP stalls are still visible after the items above.
+- **Audio on Wi-Fi** rides the same encrypted connection. When the link is bad, video drops frames first;
+  audio packets are never dropped by the sender.
+- **The Pro unlock (iPhone app only; the Linux service is never gated):**
+  - StoreKit 2, one-time purchase, no subscription, no account. Entitlement checked on the phone: without
+    it the app does not advertise on Bonjour or open the Wi-Fi listener. No local-network prompt for free users.
+  - Offered in one place: when a paired laptop is known and the cable is unplugged, the status line reads
+    "Wi-Fi is part of Iceperch Pro" with the price; tapping it opens Apple's purchase sheet. Nowhere else.
+  - **Free trial: 72 hours, once, started by the user.** The same line offers "Try Wi-Fi free for 72
+    hours". After it has been used the offer is gone and only the purchase remains. Nothing starts
+    automatically, so the trial is not used up by installing the app; the user starts it when they are
+    ready to test their network and a real call. While it runs, the line shows the time left. Apple has no
+    built-in trial for one-time purchases, so the app keeps the trial's start time itself, in the Keychain
+    (it currently survives a reinstall; Apple doesn't promise that, so the tests check it on each new iOS). That
+    stops casual repeats and nothing more, which is enough at this price.
+    The 72 hours run on the clock from the tap, whether or not Wi-Fi is in use.
+  - **How far to defend the trial (decided 2026-12-10): basic due diligence only.** The aim is that Pro is
+    not free in practice for ordinary users, without costing them anything in usability or security.
+    - Do: keep the start time in the Keychain; also keep the latest time the app has seen and count from
+      whichever is later, and once the trial has ended store that fact. Setting the clock back then gains
+      nothing, and an honest user is never affected.
+    - Don't: no server, no device fingerprinting, no jailbreak detection, no obfuscation. The Keychain
+      item holds a timestamp and nothing else.
+    - Accepted gaps: erasing the phone gives a new trial; self-builds have Wi-Fi (deliberate, see below).
+    - Alternative considered: Apple's sanctioned $0 "3-day Trial" in-app purchase (guideline 3.1.1). It
+      ties the trial to the Apple account, but developers report extra logic for refunds and reinstalls
+      and some user confusion at a $0 purchase sheet. Not worth it at this price; revisit if abuse shows up.
+  - "Restore purchase" must exist (App Review requires it for one-time unlocks): put it behind the same line.
+  - Family Sharing on, so one purchase covers a household.
+  - The Pro code stays in the public MIT repository. People who build the app themselves get Wi-Fi; that
+    is accepted. The purchase is for convenience and to support the project.
+  - Price: a flat $0.99, one product (decided 2026-12-10).
 - **Switching:** the laptop prefers USB. The phone keeps one live client but lets a USB connection from the
   paired laptop replace a Wi-Fi one. The Linux side already switches inputs without losing the camera.
 - **Status:** "Live via Wi-Fi" on the phone; link, bitrate and a weak-network hint in `iceperch status` and
@@ -109,21 +248,13 @@ As in SPEC.md milestone 4. Details to settle at the start of the milestone and r
 - Tests: SPEC's three (30 min on home Wi-Fi with no freeze over 1 s; cable pulled mid-call → Wi-Fi within
   3 s and back; an unpaired laptop refused) plus `tc netem` runs on Linux (100 ms jitter, 2% loss, a 5 Mbps
   cap): lag stays under 250 ms in normal conditions and bounded under the bad ones.
+- Pro tests (StoreKit sandbox): without the purchase nothing is advertised and Wi-Fi never connects;
+  buying enables it without restarting the app; restore works on a wiped phone; a refund turns it off.
+  Trial: starts only on the tap, Wi-Fi works for 72 hours, it cannot be started a second time (also
+  after deleting and reinstalling the app), a call in progress when it ends is not cut
+  off (the trial ends at the next disconnect), and buying during the trial just removes the countdown.
 
-### M5 — Phone microphone
-
-- A second virtual device, **"iPhone Microphone"**, provided by a PipeWire node the service creates (falls
-  back to a PulseAudio null sink plus monitor source). It is just one more input in the meeting app's
-  microphone list, so there is no setting: the user picks it there or doesn't.
-- The phone captures 48 kHz mono with voice processing (echo cancellation and noise suppression from
-  `AVAudioSession` `.voiceChat`), encodes Opus (or AAC-ELD if Opus is awkward on iOS), and sends 20 ms
-  packets as a new `AUDIO` message on the same connection.
-- Sync: audio and video share the phone's capture clock. The laptop delays audio to match video (video is
-  the slower path), aiming for lips within ±40 ms.
-- Audio runs only while something reads the microphone (same pause logic as M2).
-- Test: the clap test now checks sync as well as lag; 30 min in a Firefox call with no drift.
-
-### M6 — Automatic framing and lens choice
+### M7 — Automatic framing and lens choice (free)
 
 - **Framing:** use the Vision face rectangles (already used for exposure) to crop a 16:9 window from the 4K
   capture so the face sits about a third from the top at a steady size. Move slowly (a few seconds to settle,
@@ -135,9 +266,12 @@ As in SPEC.md milestone 4. Details to settle at the start of the milestone and r
 - Test: walk side to side in front of the camera, the frame follows smoothly without pumping; phone 40 cm
   and 3 m away each pick the expected lens; 60 min with framing on stays out of "serious" heat on the charger.
 
-### M7 — Release checks for 2.0
+### M8 — Release checks for 2.0
 
-- All tests from v1 and M1–M6 pass on the support table's machines.
+- All tests from v1 and M1–M7 pass on the support table's machines.
+- A second security review of the pairing handshake, the Wi-Fi encryption and the microphone path, on the
+  final code, before the App Store submission.
+- The free version, used for a week with Pro never bought, shows the Pro line only when unplugged.
 - A clean-install walkthrough by someone who has never seen the project, using only the README and the
   App Store page, with no help.
 - A week of the owner's daily use on the desktop with no reinstall, no `iceperch` command typed and no
@@ -152,6 +286,8 @@ Windows and macOS clients, Android phones.
 ## Open questions for the owner
 
 - The desktop's GPU, distro and kernel (sets M1's first target).
-- The new name (see ROLLOUT.md): the app, the command, the virtual device label ("iPhone Camera" stays as
-  the device name either way, since it describes the hardware), the bundle id, the repo.
 - Whether the beta should be open (a public TestFlight link) or invitation only.
+- **Where the microphone button sits** and what it looks like at 0.6 preview opacity and on the dimmed screen.
+  Give it a generous dead zone (or make flipping a long press) so taps near it don't flip the camera by accident.
+
+Decided 2026-12-10: the Pro price is a flat $0.99, one product.

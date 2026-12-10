@@ -62,13 +62,16 @@ Palette: navy #0E1B2C, white #F4F8FB, orange #F29A38, lens #BFE0FA, sky #9CCDF0 
   `v4l2loopback`, `virtual-camera`, `ubuntu`, `gstreamer`), a 20-second GIF at the top of the README (plug in → live in
   Firefox), the support table from V2-PLAN M1, GitHub Releases with the `.deb`.
 - **GitHub Sponsors and/or Liberapay** linked from the README and the release page, with one honest line:
-  "Donations cover the $99/yr Apple fee that keeps the app on the App Store." No in-app tip.
+  "Donations cover the $99/yr Apple fee that keeps the app on the App Store." No in-app tip (the only
+  in-app purchase is Pro, below).
 - **GitHub Pages** site at `<user>.github.io/<name>`: one page, same content as the README, for search
   engines and for the App Store's required support URL and privacy URL.
 - **Packages:** Launchpad PPA (Ubuntu, Mint, Pop!_OS), AUR, Fedora COPR. All free.
 - **App Store page:** subtitle mentions Linux ("Webcam for Linux over USB and Wi-Fi"), keywords: linux,
   ubuntu, fedora, webcam, usb webcam, virtual camera, zoom, teams. Three screenshots: phone screen live,
-  Firefox showing the camera, `iceperch status`. Free, no in-app purchases.
+  Firefox showing the camera, `iceperch status`. Free, with one optional in-app purchase from 2.0: Iceperch
+  Pro (Wi-Fi), a flat $0.99 one-time unlock with a 72-hour trial (V2-PLAN M6). Camera, microphone, pairing
+  and framing stay free; the Linux side is never gated.
 - **Beta (1.1):** TestFlight, 5–20 people, ideally with AMD, NVIDIA and non-Ubuntu machines. Find them in
   places you already are, or in one r/linux "looking for testers" post.
 

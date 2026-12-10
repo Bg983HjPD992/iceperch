@@ -9,11 +9,16 @@ user service (`linux/`) that receives it and feeds a v4l2loopback virtual camera
 
 ## Product rules (don't break these)
 
-- No settings. The only control in the app is tap-to-flip front/rear. The Linux side has no UI beyond `iceperch status`.
+- No settings. In v1 the only control in the app is tap-to-flip front/rear. V2-PLAN.md adds exactly three, each
+  argued there: the pairing confirmation (M4), the microphone switch (M5) and the Pro line (trial, purchase,
+  restore; M6). Don't add others. The Linux side has no UI beyond `iceperch status` (and `iceperch doctor`, M1).
+- Wi-Fi is the only Pro feature (a $0.99 one-time unlock on the phone). Never gate anything on the Linux side,
+  and never watermark, cap or nag the free version.
 - The virtual camera "iPhone Camera" always exists and always produces frames (placeholder when no phone).
   Video apps must never lose the device.
 - Output to v4l2loopback is fixed: 1920×1080, 30 fps, YUYV. Never renegotiate the sink format at runtime.
-- v1 is USB only (usbmuxd). Wi-Fi, audio and multi-client are out of scope.
+- v1 is USB only (usbmuxd). Wi-Fi, audio and multi-client are out of scope for v1 (V2-PLAN.md schedules
+  pairing and the microphone for 1.1, Wi-Fi for 2.0). Audio is never sent to an unpaired peer.
 
 ## Repo layout
 
