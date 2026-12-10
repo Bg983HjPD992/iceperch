@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""phoneprobe: connect to the phonecam app like the laptop does, check the stream against PROTOCOL.md.
+"""phoneprobe: connect to the Iceperch app like the laptop does, check the stream against PROTOCOL.md.
 
 Runs on the Mac (or Linux) with the iPhone plugged in: it reaches port 7341 on the phone through the
-system usbmuxd, using the Linux service's own stdlib modules (linux/phonecam/protocol.py, usbmux.py).
+system usbmuxd, using the Linux service's own stdlib modules (linux/iceperch/protocol.py, usbmux.py).
 
   phoneprobe                     5 s probe over USB: HELLO, PINGs, round trip, frames, keyframes
   phoneprobe -t 20 -o out.h264   20 s, and write the video (from the first keyframe) for ffplay/ffprobe
@@ -25,8 +25,8 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "linux"))
 
-from phonecam import protocol as P  # noqa: E402
-from phonecam import usbmux  # noqa: E402
+from iceperch import protocol as P  # noqa: E402
+from iceperch import usbmux  # noqa: E402
 
 NAL_NAMES = {1: "slice", 5: "IDR", 6: "SEI", 7: "SPS", 8: "PPS", 9: "AUD"}
 
@@ -166,7 +166,7 @@ def open_usb(timeout: float) -> socket.socket:
     except usbmux.UsbmuxError as e:
         if e.number == usbmux.RESULT_CONNREFUSED:
             raise SystemExit_(2, f"iPhone {dev.serial} found, but nothing listens on {P.DEFAULT_PORT}: "
-                                 "is the phonecam app open and in the foreground?")
+                                 "is the Iceperch app open and in the foreground?")
         raise SystemExit_(2, f"usbmuxd connect failed: {e}")
     print(f"connected over USB to {dev.serial}, port {P.DEFAULT_PORT}")
     return sock

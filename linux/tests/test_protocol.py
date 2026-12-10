@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from phonecam import protocol as P
+from iceperch import protocol as P
 
 
 class FramingTest(unittest.TestCase):

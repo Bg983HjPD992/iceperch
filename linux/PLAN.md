@@ -7,17 +7,17 @@ phone stream now (iOS app: `ios/PLAN.md`). Step 9 (2026-12-08) fixed an fd leak 
 
 ```
 linux/install/install.sh --disable-conflicting   # once: module config, user service (asks for sudo)
-phonecam status                                  # what the installed service is doing
-journalctl --user -u phonecam -f                 # the installed service's log
-systemctl --user stop phonecam                   # before running the tests (they need the camera free)
+Iceperch status                                  # what the installed service is doing
+journalctl --user -u Iceperch -f                 # the installed service's log
+systemctl --user stop Iceperch                   # before running the tests (they need the camera free)
 cd linux && python3 -m unittest discover -s tests -t .   # 49 tests, ~3 min
 tools/fakephone                                  # phone side on 127.0.0.1:7341 (SIGUSR1 = 720p, SIGUSR2 = flip)
-python3 -m phonecam run --connect tcp://127.0.0.1:7341 --stats 5   # checkout service, fakephone (default: usbmux)
+python3 -m Iceperch run --connect tcp://127.0.0.1:7341 --stats 5   # checkout service, fakephone (default: usbmux)
 python3 -m http.server 8734 -d tools             # then open http://localhost:8734/camtest.html
 ```
 
-The installed service runs a *copy* of `phonecam/` (in `~/.local/share/phonecam`); rerun install.sh to update it
-(no sudo needed unless its system files changed). A checkout `phonecam run` refuses to start while the
+The installed service runs a *copy* of `iceperch/` (in `~/.local/share/iceperch`); rerun install.sh to update it
+(no sudo needed unless its system files changed). A checkout `iceperch run` refuses to start while the
 installed one is running (exit 3); stop the installed one first.
 
 ## Shape
@@ -52,7 +52,7 @@ Why `compositor` (with `force-live`) and not `input-selector`:
   compositor also stopped the leak, but it then converted the placeholder 30 times a second: idle went from
   7% to 21% of a core, live from 19% to 34%. The lane costs the same as before: idle 8%, live 19%.
 
-Rules implemented in `phonecam/pipeline.py`:
+Rules implemented in `iceperch/pipeline.py`:
 
 - Live buffers are restamped to "now" on the way out of the branch, so the compositor shows the newest
   decoded frame on its next tick (≤ 1 frame added latency).
@@ -95,15 +95,15 @@ after each reconnect; 10 app background/foreground cycles added 10 fds.
 
 | # | Step | Test against fakephone | State |
 |---|------|------------------------|-------|
-| 1 | `phonecam/protocol.py` + `tools/fakephone` | `tests/test_protocol.py` | done |
+| 1 | `iceperch/protocol.py` + `tools/fakephone` | `tests/test_protocol.py` | done |
 | 2 | Output pipeline: placeholder ⇄ live switching via compositor | `tests/test_switching.py` (appsink, VA + software) | done |
 | 3 | Receiver: TCP connect, backoff (≤ 1 s), 2 s liveness, keyframe gate, PING/PONG | `tests/test_switching.py` | done (minimal) |
 | 4 | Real device: `/dev/videoN` read back by an independent reader; browser check | `tests/test_v4l2.py`; headless Chrome via `tools/camtest.html?report=1`: 5 unplug/replug + 720p, track never ended | done |
-| 5 | usbmuxd: `phonecam/usbmux.py`, stdlib only (plistlib). A watcher thread waits for `/var/run/usbmuxd` (udev starts usbmuxd on plug-in and it exits after the last unplug), Listens, tracks USB-attached iPhones (Network entries ignored), treats daemon exit as "all unplugged". The receiver Connects to port 7341 on the newest one; plug/unplug wakes it immediately. `--connect usbmux` is the default; `tcp://` stays for fakephone/`iproxy`. Status says why it waits: no iPhone / app not open | `tests/test_usbmux.py` against `tests/fakemux.py` (same wire format, tunnels to fakephone): daemon comes and goes, Wi-Fi entries ignored, PortNumber byte order, refused when the app is closed, full plug/open/unplug/replug through the service | done. Real usbmuxd (iPhone 14 Pro, 2026-11-25): Listen sees the phone on plug-in, Connect to 7341 is refused → "app is not open". A successful tunnel waits for the iOS app |
-| 6 | Status: the service rebuilds a JSON snapshot every second (5 s rate window) and serves it on `$XDG_RUNTIME_DIR/phonecam.sock` (0600, one JSON line per connection). `phonecam status [--json]` shows mode, fps out/received/decoded, Mbps, round trip (laptop now PINGs every 1 s), keyframe-gate drops, connections, decoder, module version. A second service refuses to start while one answers on the socket; stale sockets are replaced | `tests/test_status.py`: rate meter, formatting, end to end against fakephone (connect, flip, unplug, second instance, stale socket, SIGTERM cleanup) | done |
+| 5 | usbmuxd: `iceperch/usbmux.py`, stdlib only (plistlib). A watcher thread waits for `/var/run/usbmuxd` (udev starts usbmuxd on plug-in and it exits after the last unplug), Listens, tracks USB-attached iPhones (Network entries ignored), treats daemon exit as "all unplugged". The receiver Connects to port 7341 on the newest one; plug/unplug wakes it immediately. `--connect usbmux` is the default; `tcp://` stays for fakephone/`iproxy`. Status says why it waits: no iPhone / app not open | `tests/test_usbmux.py` against `tests/fakemux.py` (same wire format, tunnels to fakephone): daemon comes and goes, Wi-Fi entries ignored, PortNumber byte order, refused when the app is closed, full plug/open/unplug/replug through the service | done. Real usbmuxd (iPhone 14 Pro, 2026-11-25): Listen sees the phone on plug-in, Connect to 7341 is refused → "app is not open". A successful tunnel waits for the iOS app |
+| 6 | Status: the service rebuilds a JSON snapshot every second (5 s rate window) and serves it on `$XDG_RUNTIME_DIR/iceperch.sock` (0600, one JSON line per connection). `iceperch status [--json]` shows mode, fps out/received/decoded, Mbps, round trip (laptop now PINGs every 1 s), keyframe-gate drops, connections, decoder, module version. A second service refuses to start while one answers on the socket; stale sockets are replaced | `tests/test_status.py`: rate meter, formatting, end to end against fakephone (connect, flip, unplug, second instance, stale socket, SIGTERM cleanup) | done |
 | 7 | Install: `install/install.sh` puts modprobe, modules-load and depmod configs in place (depmod override prefers the kernel's v4l2loopback 0.15.3 over the 0.12 dkms build that Iriun's package depends on), refuses on other v4l2loopback configs unless `--disable-conflicting` (renames, never deletes; `--uninstall` restores), installs a user service (`Restart=always`). The service warns if the module is older than 0.13 | `tests/test_install.py`: full install/rerun/uninstall in a temp root, dry run, modprobe and depmod reading our configs | done on this laptop 2026-11-25; reboot check passed 2026-12-09 ("iPhone Camera" is /dev/video0 at boot, service starts at login, phone live 15 s later, GPU decode) |
 | 8 | Hardening: `vapostproc` on the GPU (done), colour (done, see open items), lag measurement, cold-boot test | manual + browser | started |
-| 9 | Long-running robustness (2026-12-08, after the installed service stopped reconnecting at ~23 h with "Too many open files"): retired branches are freed (a pad probe and a signal handler held bound methods of the branch: a cycle through C), converter moved into a long-lived lane (VA dmabuf leak, see Shape), the service raises its soft fd limit to 65536, the status thread survives accept errors, an unexpected error in one connection no longer ends reconnecting, `phonecam status` shows open files | `tests/test_leaks.py` (branches freed; fds per connection ≤ 1.6, VA and CPU), `test_every_hold_ends_straight_on_the_placeholder`, `test_server_survives_accept_errors`, CPU-mode variants of lifecycle and colour tests; real phone: 10 reconnects, +10 fds | done; `test_v4l2.py` passes on the laptop (2026-12-09). Overnight with the real phone: ~2 h, 15 connections, fds 367 → 390, RSS flat ~115 MB; the service also rode through a laptop suspend (23:35–05:21) and reconnected to the phone after it. Firefox unplug/replug check of the new lane passed 2026-12-09 (user) |
+| 9 | Long-running robustness (2026-12-08, after the installed service stopped reconnecting at ~23 h with "Too many open files"): retired branches are freed (a pad probe and a signal handler held bound methods of the branch: a cycle through C), converter moved into a long-lived lane (VA dmabuf leak, see Shape), the service raises its soft fd limit to 65536, the status thread survives accept errors, an unexpected error in one connection no longer ends reconnecting, `iceperch status` shows open files | `tests/test_leaks.py` (branches freed; fds per connection ≤ 1.6, VA and CPU), `test_every_hold_ends_straight_on_the_placeholder`, `test_server_survives_accept_errors`, CPU-mode variants of lifecycle and colour tests; real phone: 10 reconnects, +10 fds | done; `test_v4l2.py` passes on the laptop (2026-12-09). Overnight with the real phone: ~2 h, 15 connections, fds 367 → 390, RSS flat ~115 MB; the service also rode through a laptop suspend (23:35–05:21) and reconnected to the phone after it. Firefox unplug/replug check of the new lane passed 2026-12-09 (user) |
 
 ## Open items
 

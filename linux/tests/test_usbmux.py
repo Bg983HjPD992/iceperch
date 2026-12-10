@@ -12,9 +12,9 @@ import time
 import unittest
 from pathlib import Path
 
-from phonecam import protocol as P
-from phonecam import status as ST
-from phonecam import usbmux
+from iceperch import protocol as P
+from iceperch import status as ST
+from iceperch import usbmux
 
 from .fakemux import FakeUsbmuxd
 from .support import FakePhoneProcess, free_port
@@ -34,7 +34,7 @@ def wait_for(pred, timeout: float = 5.0, step: float = 0.05):
 
 class UsbmuxClientTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="phonecam-mux-"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="iceperch-mux-"))
         self.path = str(self.tmp / "usbmuxd")
         self.watcher = usbmux.DeviceWatcher(self.path)
         self.mux: FakeUsbmuxd | None = None
@@ -104,16 +104,16 @@ class UsbmuxClientTest(unittest.TestCase):
 
 
 class UsbServiceTest(unittest.TestCase):
-    """The whole service with --connect usbmux:///fake/socket, observed through `phonecam status`."""
+    """The whole service with --connect usbmux:///fake/socket, observed through `iceperch status`."""
 
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="phonecam-mux-"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="iceperch-mux-"))
         self.mux_path = str(self.tmp / "usbmuxd")
         self.status_sock = str(self.tmp / "status.sock")
         self.phones: list[FakePhoneProcess] = []
         self.mux: FakeUsbmuxd | None = None
         self.svc = subprocess.Popen(
-            [sys.executable, "-m", "phonecam", "run", "--sink", "fake", "--connect", f"usbmux://{self.mux_path}",
+            [sys.executable, "-m", "iceperch", "run", "--sink", "fake", "--connect", f"usbmux://{self.mux_path}",
              "--status-socket", self.status_sock],
             cwd=LINUX, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
 

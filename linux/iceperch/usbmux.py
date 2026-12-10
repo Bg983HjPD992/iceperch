@@ -27,13 +27,13 @@ import threading
 import time
 from dataclasses import dataclass
 
-log = logging.getLogger("phonecam.usbmux")
+log = logging.getLogger("iceperch.usbmux")
 
 DEFAULT_SOCKET = "/var/run/usbmuxd"
 _HEADER = struct.Struct("<IIII")
 _VERSION_PLIST = 1
 _MESSAGE_PLIST = 8
-_CLIENT = {"ClientVersionString": "phonecam", "ProgName": "phonecam", "kLibUSBMuxVersion": 3}
+_CLIENT = {"ClientVersionString": "iceperch", "ProgName": "iceperch", "kLibUSBMuxVersion": 3}
 SOCKET_POLL_S = 0.5
 
 RESULT_TEXT = {0: "ok", 1: "bad command", 2: "no such device", 3: "connection refused", 6: "bad version"}

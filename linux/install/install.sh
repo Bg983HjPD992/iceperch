@@ -1,31 +1,42 @@
 #!/usr/bin/env bash
-# Install (or remove) phonecam on Ubuntu: the "iPhone Camera" virtual camera and the user service that
+# Install (or remove) Iceperch on Ubuntu: the "iPhone Camera" virtual camera and the user service that
 # keeps it open. Run as your normal user from a checkout; it asks for sudo for the system files.
 #
 #   linux/install/install.sh                        install or update
 #   linux/install/install.sh --disable-conflicting  also move aside other v4l2loopback modprobe configs
 #                                                   (e.g. Iriun's); renamed, never deleted
-#   linux/install/install.sh --uninstall            remove phonecam, restore anything it moved aside
+#   linux/install/install.sh --uninstall            remove Iceperch, restore anything it moved aside
+#
+# An install from before the rename (phonecam) is replaced: its user service is stopped and disabled and
+# its own installed files are removed. Files it moved aside keep being restored by --uninstall.
 #   linux/install/install.sh --dry-run ...          print what would change, change nothing
 #
-# Test mode: PHONECAM_SYSROOT=/some/dir puts system files under that directory, never uses sudo, and only
+# Test mode: ICEPERCH_SYSROOT=/some/dir puts system files under that directory, never uses sudo, and only
 # prints the system and systemctl commands it would run. HOME decides where the user files go.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SRC=$(dirname "$HERE")
 LABEL="iPhone Camera"
-MOVED_SUFFIX=".disabled-by-phonecam"
+MOVED_SUFFIX=".disabled-by-iceperch"
 
-SYSROOT=${PHONECAM_SYSROOT:-}
+SYSROOT=${ICEPERCH_SYSROOT:-}
 ETC="$SYSROOT/etc"
 MODULES_DIR="$SYSROOT/lib/modules"
-MODPROBE_CONF="$ETC/modprobe.d/phonecam.conf"
-MODULES_LOAD_CONF="$ETC/modules-load.d/phonecam.conf"
-DEPMOD_CONF="$ETC/depmod.d/phonecam.conf"
-SHARE="$HOME/.local/share/phonecam"
-BIN="$HOME/.local/bin/phonecam"
-UNIT="$HOME/.config/systemd/user/phonecam.service"
+MODPROBE_CONF="$ETC/modprobe.d/iceperch.conf"
+MODULES_LOAD_CONF="$ETC/modules-load.d/iceperch.conf"
+DEPMOD_CONF="$ETC/depmod.d/iceperch.conf"
+SHARE="$HOME/.local/share/iceperch"
+BIN="$HOME/.local/bin/iceperch"
+UNIT="$HOME/.config/systemd/user/iceperch.service"
+
+# The project was called phonecam before 2026-12-10; these are the files that version installed.
+OLD_NAME=phonecam
+OLD_MOVED_SUFFIX=".disabled-by-$OLD_NAME"
+OLD_SYS_FILES=("$ETC/modprobe.d/$OLD_NAME.conf" "$ETC/modules-load.d/$OLD_NAME.conf" "$ETC/depmod.d/$OLD_NAME.conf")
+OLD_SHARE="$HOME/.local/share/$OLD_NAME"
+OLD_BIN="$HOME/.local/bin/$OLD_NAME"
+OLD_UNIT="$HOME/.config/systemd/user/$OLD_NAME.service"
 
 DRY=0 UNINSTALL=0 DISABLE_CONFLICTING=0
 for arg in "$@"; do
@@ -33,7 +44,7 @@ for arg in "$@"; do
         --dry-run) DRY=1 ;;
         --uninstall) UNINSTALL=1 ;;
         --disable-conflicting) DISABLE_CONFLICTING=1 ;;
-        -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown option: $arg (see --help)" >&2; exit 2 ;;
     esac
 done
@@ -62,7 +73,7 @@ userctl() {
     systemctl --user "$@"
 }
 # Install a file owned by root (or, in test mode, under SYSROOT). Unchanged files are left alone, so
-# updating phonecam needs no sudo unless its system files changed.
+# updating iceperch needs no sudo unless its system files changed.
 SYS_CHANGED=0
 sys_install() {  # src dest
     if cmp -s "$1" "$2"; then say "  = $2 (unchanged)"; return 0; fi
@@ -89,7 +100,7 @@ sys_rm() {
 conflicting_configs() {
     local f
     for f in "$ETC"/modprobe.d/*.conf; do
-        [ -e "$f" ] && [ "$f" != "$MODPROBE_CONF" ] || continue
+        [ -e "$f" ] && [ "$f" != "$MODPROBE_CONF" ] && [ "$f" != "${OLD_SYS_FILES[0]}" ] || continue
         if grep -Eq '^[[:space:]]*options[[:space:]]+v4l2loopback\b' "$f"; then printf '%s\n' "$f"; fi
     done
     return 0
@@ -107,7 +118,7 @@ preflight() {
     step "Checking requirements"
     local missing=()
     command -v python3 >/dev/null || missing+=(python3)
-    if [ -z "${PHONECAM_SKIP_GST_CHECK:-}" ]; then
+    if [ -z "${ICEPERCH_SKIP_GST_CHECK:-}" ]; then
         local probe
         probe=$(PYTHONPATH="$SRC" python3 - <<'EOF' 2>/dev/null
 import gi
@@ -139,8 +150,34 @@ EOF
     say "  ok"
 }
 
+# Replace an install from before the rename. It owns the camera and the module config, so it has to go
+# before ours starts. Only the files that version's install.sh wrote are removed.
+migrate_old_install() {
+    local f found=0
+    for f in "$OLD_UNIT" "$OLD_BIN" "$OLD_SHARE" "${OLD_SYS_FILES[@]}" "$ETC"/modprobe.d/*"$OLD_MOVED_SUFFIX"; do
+        if [ -e "$f" ]; then found=1; fi
+    done
+    [ "$found" = 1 ] || return 0
+    step "Replacing the old phonecam install (Iceperch's previous name)"
+    if [ -e "$OLD_UNIT" ]; then
+        userctl disable --now "$OLD_NAME.service" || true
+        say "  stopped and disabled the old user service $OLD_NAME.service"
+    fi
+    run rm -f "$OLD_UNIT" "$OLD_BIN"
+    run rm -rf "$OLD_SHARE"
+    for f in "${OLD_SYS_FILES[@]}"; do
+        if [ -e "$f" ]; then SYS_CHANGED=1; sys_rm "$f"; fi
+    done
+    # Files the old version moved aside (e.g. Iriun's config) are now Iceperch's to restore on --uninstall.
+    for f in "$ETC"/modprobe.d/*"$OLD_MOVED_SUFFIX"; do
+        if [ -e "$f" ]; then sys_mv "$f" "${f%"$OLD_MOVED_SUFFIX"}$MOVED_SUFFIX"; fi
+    done
+    say "  removed the old phonecam files; the command is now \"iceperch\" (iceperch status)"
+}
+
 do_install() {
     preflight
+    migrate_old_install
 
     step "Checking for other v4l2loopback configuration"
     local conflicts
@@ -163,9 +200,9 @@ do_install() {
     fi
 
     step "System files"
-    sys_install "$HERE/phonecam-modprobe.conf" "$MODPROBE_CONF"
-    sys_install "$HERE/phonecam-modules-load.conf" "$MODULES_LOAD_CONF"
-    sys_install "$HERE/phonecam-depmod.conf" "$DEPMOD_CONF"
+    sys_install "$HERE/iceperch-modprobe.conf" "$MODPROBE_CONF"
+    sys_install "$HERE/iceperch-modules-load.conf" "$MODULES_LOAD_CONF"
+    sys_install "$HERE/iceperch-depmod.conf" "$DEPMOD_CONF"
     # Rebuild the module index of every installed kernel so the depmod override applies to all of them.
     local k
     [ "$SYS_CHANGED" = 1 ] || say "  module index: up to date"
@@ -174,23 +211,23 @@ do_install() {
         if [ -e "$k" ]; then sysrun depmod -a "$(basename "$(dirname "$k")")"; fi
     done
 
-    step "phonecam for $(id -un)"
+    step "Iceperch for $(id -un)"
     run mkdir -p "$SHARE" "$(dirname "$BIN")" "$(dirname "$UNIT")"
-    run rm -rf "$SHARE/phonecam"
-    run cp -r "$SRC/phonecam" "$SHARE/phonecam"
-    run find "$SHARE/phonecam" -name __pycache__ -prune -exec rm -rf {} +
+    run rm -rf "$SHARE/iceperch"
+    run cp -r "$SRC/iceperch" "$SHARE/iceperch"
+    run find "$SHARE/iceperch" -name __pycache__ -prune -exec rm -rf {} +
     say "  + write $BIN"
     if [ "$DRY" = 0 ]; then
         cat > "$BIN" <<EOF
 #!/bin/sh
-# Installed by phonecam install.sh
-PYTHONPATH="$SHARE\${PYTHONPATH:+:\$PYTHONPATH}" exec /usr/bin/env python3 -m phonecam "\$@"
+# Installed by Iceperch install.sh
+PYTHONPATH="$SHARE\${PYTHONPATH:+:\$PYTHONPATH}" exec /usr/bin/env python3 -m iceperch "\$@"
 EOF
         chmod 755 "$BIN"
     fi
-    run install -m 644 "$HERE/phonecam.service" "$UNIT"
+    run install -m 644 "$HERE/iceperch.service" "$UNIT"
     userctl daemon-reload
-    userctl enable phonecam.service
+    userctl enable iceperch.service
 
     step "Virtual camera"
     local want_version loaded_version labels
@@ -203,7 +240,7 @@ EOF
         say "  already loaded: v4l2loopback $loaded_version, \"$LABEL\""
     else
         say "  loaded: ${loaded_version:-none} (${labels:-no devices}); after install: ${want_version:-?}"
-        userctl stop phonecam.service
+        userctl stop iceperch.service
         if [ -z "$loaded_version" ] || sysrun modprobe -r v4l2loopback; then
             sysrun modprobe v4l2loopback
         else
@@ -212,22 +249,22 @@ EOF
             say "  Close those and rerun this script, or just reboot; the new settings apply at boot."
         fi
     fi
-    userctl restart phonecam.service
+    userctl restart iceperch.service
 
     step "Done"
     if [ -z "$SYSROOT" ] && [ "$DRY" = 0 ]; then
         say "  module:  v4l2loopback $(cat /sys/module/v4l2loopback/version 2>/dev/null || echo 'not loaded')"
         say "  camera:  $(loaded_loopback_labels | paste -sd, -)"
         sleep 2
-        say "  service: $(systemctl --user is-active phonecam.service || true)"
+        say "  service: $(systemctl --user is-active iceperch.service || true)"
     fi
-    say "  logs: journalctl --user -u phonecam -f"
+    say "  logs: journalctl --user -u iceperch -f"
 }
 
 do_uninstall() {
     step "Stopping the service"
-    userctl disable --now phonecam.service || true
-    step "Removing phonecam for $(id -un)"
+    userctl disable --now iceperch.service || true
+    step "Removing Iceperch for $(id -un)"
     run rm -f "$UNIT" "$BIN"
     run rm -rf "$SHARE"
     userctl daemon-reload
@@ -238,6 +275,9 @@ do_uninstall() {
     local f
     for f in "$ETC"/modprobe.d/*"$MOVED_SUFFIX"; do
         if [ -e "$f" ]; then sys_mv "$f" "${f%"$MOVED_SUFFIX"}"; fi
+    done
+    for f in "$ETC"/modprobe.d/*"$OLD_MOVED_SUFFIX"; do  # moved aside by the old phonecam install
+        if [ -e "$f" ]; then sys_mv "$f" "${f%"$OLD_MOVED_SUFFIX"}"; fi
     done
     local k
     for k in "$MODULES_DIR"/*/modules.dep; do

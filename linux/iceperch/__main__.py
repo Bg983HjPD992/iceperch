@@ -1,7 +1,7 @@
-"""phonecam command line.
+"""iceperch command line.
 
-    phonecam run [--connect usbmux | tcp://127.0.0.1:7341] [--device /dev/videoN] [--decoder NAME] [--stats S]
-    phonecam status [--json]
+    iceperch run [--connect usbmux | tcp://127.0.0.1:7341] [--device /dev/videoN] [--decoder NAME] [--stats S]
+    iceperch status [--json]
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import time
 from . import __version__
 from . import status as ST
 
-log = logging.getLogger("phonecam")
+log = logging.getLogger("iceperch")
 
 
 def warn_old_loopback(version_file: str = "/sys/module/v4l2loopback/version") -> None:
@@ -61,7 +61,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         label = dict(list_loopback_devices()).get(device)
         warn_old_loopback()
 
-    # Claim the status socket first: if another phonecam answers on it, it owns the camera; don't fight it.
+    # Claim the status socket first: if another iceperch answers on it, it owns the camera; don't fight it.
     try:
         server = ST.StatusServer(args.status_socket, {"version": __version__, "starting": True})
     except ST.AlreadyRunning as e:
@@ -120,22 +120,22 @@ def cmd_status(args: argparse.Namespace) -> int:
     try:
         st = ST.read_status(args.status_socket)
     except (FileNotFoundError, ConnectionRefusedError):
-        print(f"phonecam is not running (nothing answers on {args.status_socket}).\n"
-              "Start it with: systemctl --user start phonecam   (logs: journalctl --user -u phonecam)",
+        print(f"Iceperch is not running (nothing answers on {args.status_socket}).\n"
+              "Start it with: systemctl --user start iceperch   (logs: journalctl --user -u iceperch)",
               file=sys.stderr)
         return 3
     except (OSError, ValueError) as e:
-        print(f"phonecam did not answer properly on {args.status_socket}: {e}", file=sys.stderr)
+        print(f"Iceperch did not answer properly on {args.status_socket}: {e}", file=sys.stderr)
         return 4
     if st.get("starting"):
-        print("phonecam is starting")
+        print("Iceperch is starting")
         return 0
     print(json.dumps(st, indent=2) if args.json else ST.format_status(st))
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="phonecam", description="iPhone webcam service for Linux")
+    ap = argparse.ArgumentParser(prog="iceperch", description="iPhone webcam service for Linux")
     ap.add_argument("--version", action="version", version=__version__)
     sub = ap.add_subparsers(dest="cmd", required=True)
     run = sub.add_parser("run", help="run the service in the foreground")

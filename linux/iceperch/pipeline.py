@@ -37,7 +37,7 @@ import gi
 gi.require_version("Gst", "1.0")
 from gi.repository import GLib, Gst  # noqa: E402
 
-log = logging.getLogger("phonecam.pipeline")
+log = logging.getLogger("iceperch.pipeline")
 
 WIDTH, HEIGHT, FPS = 1920, 1080, 30
 # Colorimetry and chroma siting are pinned too, on every input as well as the output. Otherwise the

@@ -32,7 +32,7 @@ gi.require_version("Gst", "1.0")
 gi.require_version("GstVideo", "1.0")
 from gi.repository import GLib, Gst, GstVideo  # noqa: E402
 
-from phonecam import protocol as P  # noqa: E402
+from iceperch import protocol as P  # noqa: E402
 
 log = logging.getLogger("fakephone")
 

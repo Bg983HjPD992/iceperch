@@ -17,8 +17,8 @@ import gi
 gi.require_version("Gst", "1.0")
 from gi.repository import Gst  # noqa: E402
 
-from phonecam import pipeline as PL
-from phonecam.pipeline import OutputPipeline
+from iceperch import pipeline as PL
+from iceperch.pipeline import OutputPipeline
 
 from .support import LoopThread
 

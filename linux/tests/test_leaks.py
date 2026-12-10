@@ -13,7 +13,7 @@ import os
 import time
 import weakref
 
-from phonecam import pipeline as PL
+from iceperch import pipeline as PL
 
 from .test_switching import SwitchingBase
 

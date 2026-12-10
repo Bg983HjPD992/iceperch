@@ -1,7 +1,7 @@
 """The real device: the service writes /dev/videoN, an independent v4l2src reader (standing in for a
 browser) stays open the whole time while the phone comes and goes.
 
-Needs a writable v4l2loopback device nobody else is using. Picks $PHONECAM_TEST_DEVICE, else the
+Needs a writable v4l2loopback device nobody else is using. Picks $ICEPERCH_TEST_DEVICE, else the
 "iPhone Camera" loopback, else the only loopback device; skips otherwise.
 """
 
@@ -21,16 +21,16 @@ import gi
 gi.require_version("Gst", "1.0")
 from gi.repository import Gst  # noqa: E402
 
-from phonecam import pipeline as PL
-from phonecam.pipeline import OutputPipeline
-from phonecam.receiver import Receiver
+from iceperch import pipeline as PL
+from iceperch.pipeline import OutputPipeline
+from iceperch.receiver import Receiver
 
 from .support import FakePhoneProcess, FrameRecorder, LoopThread, free_port
 
 
 def pick_device() -> str | None:
-    if os.environ.get("PHONECAM_TEST_DEVICE"):
-        return os.environ["PHONECAM_TEST_DEVICE"]
+    if os.environ.get("ICEPERCH_TEST_DEVICE"):
+        return os.environ["ICEPERCH_TEST_DEVICE"]
     devices = PL.list_loopback_devices()
     for dev, label in devices:
         if label == PL.CAMERA_LABEL:

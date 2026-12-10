@@ -1,4 +1,4 @@
-"""`phonecam status`: the service publishes a JSON snapshot on a Unix socket; the CLI prints it.
+"""`iceperch status`: the service publishes a JSON snapshot on a Unix socket; the CLI prints it.
 
 Wire format: connect to the socket, read one JSON object terminated by a newline; the service then closes
 the connection. The snapshot is rebuilt once a second on the main loop (rates over the last few seconds),
@@ -17,10 +17,10 @@ import stat
 import threading
 import time
 
-log = logging.getLogger("phonecam.status")
+log = logging.getLogger("iceperch.status")
 
 RATE_WINDOW_S = 5.0
-SOCKET_NAME = "phonecam.sock"
+SOCKET_NAME = "iceperch.sock"
 FD_TARGET = 65536     # soft RLIMIT_NOFILE the service asks for (see raise_fd_limit)
 FD_WARN_FRACTION = 0.8
 
@@ -50,7 +50,7 @@ def default_socket_path() -> str:
     runtime = os.environ.get("XDG_RUNTIME_DIR")
     if runtime and os.path.isdir(runtime):
         return os.path.join(runtime, SOCKET_NAME)
-    return f"/tmp/phonecam-{os.getuid()}.sock"
+    return f"/tmp/iceperch-{os.getuid()}.sock"
 
 
 class AlreadyRunning(RuntimeError):
@@ -98,7 +98,7 @@ class StatusServer(threading.Thread):
             except (OSError, ValueError):
                 os.unlink(self.path)  # stale: left by a service that died
             else:
-                raise AlreadyRunning(f"another phonecam is already running (it answers on {self.path})")
+                raise AlreadyRunning(f"another Iceperch is already running (it answers on {self.path})")
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         old_umask = os.umask(0o177)
         try:
@@ -123,7 +123,7 @@ class StatusServer(threading.Thread):
                 if self._stopping.is_set():
                     break
                 # e.g. EMFILE: keep serving once it clears. Exiting here left the socket bound with
-                # nobody accepting, so `phonecam status` timed out (2026-12-08).
+                # nobody accepting, so `iceperch status` timed out (2026-12-08).
                 if not failing:
                     log.warning("status socket accept failed: %s (will keep retrying)", e)
                     failing = True
@@ -171,7 +171,7 @@ def loopback_module_version() -> str | None:
 
 def build_snapshot(*, version: str, started_at: float, output, receiver, meter: RateMeter,
                    target: str, label: str | None) -> dict:
-    """Everything `phonecam status` shows. Called on the main loop."""
+    """Everything `iceperch status` shows. Called on the main loop."""
     s = receiver.stats
     now = time.monotonic()
     out = output.snapshot()
@@ -248,7 +248,7 @@ def format_status(st: dict) -> str:
     decoder = {"vah264dec": "vah264dec (GPU)", "avdec_h264": "avdec_h264 (software)"}.get(
         cam["decoder"], cam["decoder"])
     lines = [
-        f"phonecam {st['version']}, running {_fmt_duration(st['uptime_s'])} (pid {st['pid']})",
+        f"Iceperch {st['version']}, running {_fmt_duration(st['uptime_s'])} (pid {st['pid']})",
         f"  camera   {cam['label'] or '?'} ({cam['device'] or 'no device'}): {mode}, "
         f"{_num(cam['output_fps'])} fps out",
     ]
@@ -273,7 +273,7 @@ def format_status(st: dict) -> str:
     if fds is not None:
         near = ""
         if limit and limit > 0 and fds >= FD_WARN_FRACTION * limit:
-            near = " (near the limit: restart with systemctl --user restart phonecam, and report it)"
+            near = " (near the limit: restart with systemctl --user restart iceperch, and report it)"
         lines.append(f"  process  {fds} open files" + (f" of {limit}" if limit and limit > 0 else "") + near)
     mv = cam["module_version"]
     old = ""

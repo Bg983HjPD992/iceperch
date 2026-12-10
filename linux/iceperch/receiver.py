@@ -17,7 +17,7 @@ from . import protocol as P
 from . import usbmux
 from .pipeline import OutputPipeline
 
-log = logging.getLogger("phonecam.receiver")
+log = logging.getLogger("iceperch.receiver")
 
 LIVENESS_S = 2.0          # PROTOCOL.md: no FRAME for 2 s -> link dead
 PING_INTERVAL_S = 1.0     # laptop -> phone PING, for round-trip time (PROTOCOL.md: either side may PING)
@@ -42,7 +42,7 @@ class Stats:
 
 
 class NoPhone(Exception):
-    """No connection possible right now; the message says why, in words for `phonecam status`."""
+    """No connection possible right now; the message says why, in words for `iceperch status`."""
 
 
 class TcpConnector:
@@ -94,7 +94,7 @@ class UsbmuxConnector:
             sock = usbmux.connect_device(dev.device_id, self.port, self.watcher.socket_path)
         except usbmux.UsbmuxError as e:
             if e.number == usbmux.RESULT_CONNREFUSED:
-                raise NoPhone("iPhone plugged in, but the phonecam app is not open") from None
+                raise NoPhone("iPhone plugged in, but the Iceperch app is not open") from None
             raise NoPhone(f"iPhone plugged in, but {e}") from None
         except OSError as e:
             raise NoPhone(f"iPhone plugged in, but usbmuxd is not answering ({e.strerror or e})") from None

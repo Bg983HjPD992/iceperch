@@ -1,6 +1,6 @@
 """A fake usbmuxd on a Unix socket: plug/unplug fake iPhones, tunnel Connect to a local TCP port.
 
-Implements just what phonecam uses (Listen with Attached/Detached events, Connect), in the same wire
+Implements just what iceperch uses (Listen with Attached/Detached events, Connect), in the same wire
 format as the real daemon (16-byte little-endian header + XML plist), and can "exit" the way Ubuntu's
 usbmuxd does when the last phone is unplugged.
 """
@@ -11,7 +11,7 @@ import os
 import socket
 import threading
 
-from phonecam import usbmux
+from iceperch import usbmux
 
 
 class FakeUsbmuxd:

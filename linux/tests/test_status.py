@@ -1,4 +1,4 @@
-"""`phonecam status`: the service's status socket, end to end against fakephone, plus the pieces."""
+"""`iceperch status`: the service's status socket, end to end against fakephone, plus the pieces."""
 
 from __future__ import annotations
 
@@ -14,15 +14,15 @@ import time
 import unittest
 from pathlib import Path
 
-from phonecam import status as ST
+from iceperch import status as ST
 
 from .support import FakePhoneProcess, free_port
 
 LINUX = Path(__file__).resolve().parent.parent
 
 
-def phonecam(*args: str, timeout: float = 15) -> subprocess.CompletedProcess:
-    return subprocess.run([sys.executable, "-m", "phonecam", *args], cwd=LINUX, capture_output=True,
+def iceperch(*args: str, timeout: float = 15) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, "-m", "iceperch", *args], cwd=LINUX, capture_output=True,
                           text=True, timeout=timeout)
 
 
@@ -82,10 +82,10 @@ class FormatTest(unittest.TestCase):
 
     def test_disconnected_and_old_module(self):
         st = self.snapshot(state="waiting", connected_s=None, rtt_ms=None, last_error="phone closed the connection",
-                           waiting_reason="iPhone plugged in, but the phonecam app is not open", target="USB (usbmuxd)")
+                           waiting_reason="iPhone plugged in, but the Iceperch app is not open", target="USB (usbmuxd)")
         st["camera"].update(mode="placeholder", module_version=None)
         text = ST.format_status(st)
-        self.assertIn("not connected via USB (usbmuxd): iPhone plugged in, but the phonecam app is not open", text)
+        self.assertIn("not connected via USB (usbmuxd): iPhone plugged in, but the Iceperch app is not open", text)
         self.assertNotIn("Mbps", text)
         self.assertIn("older than 0.13", text)
 
@@ -106,8 +106,8 @@ class FormatTest(unittest.TestCase):
 
 class StatusSocketTest(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="phonecam-status-"))
-        self.sock = str(self.tmp / "phonecam.sock")
+        self.tmp = Path(tempfile.mkdtemp(prefix="iceperch-status-"))
+        self.sock = str(self.tmp / "iceperch.sock")
         self.procs: list[subprocess.Popen] = []
         self.phones: list[FakePhoneProcess] = []
 
@@ -121,7 +121,7 @@ class StatusSocketTest(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def start_service(self, port: int) -> subprocess.Popen:
-        p = subprocess.Popen([sys.executable, "-m", "phonecam", "run", "--sink", "fake",
+        p = subprocess.Popen([sys.executable, "-m", "iceperch", "run", "--sink", "fake",
                               "--connect", f"tcp://127.0.0.1:{port}", "--status-socket", self.sock],
                              cwd=LINUX, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         self.procs.append(p)
@@ -170,7 +170,7 @@ class StatusSocketTest(unittest.TestCase):
             server.join(3)
 
     def test_not_running(self):
-        res = phonecam("status", "--status-socket", self.sock)
+        res = iceperch("status", "--status-socket", self.sock)
         self.assertEqual(res.returncode, 3)
         self.assertIn("not running", res.stderr)
 
@@ -182,7 +182,7 @@ class StatusSocketTest(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(os.stat(self.sock).st_mode), 0o600)
 
         # A second service must not start while one answers on the socket (it would fight for the camera).
-        second = phonecam("run", "--sink", "fake", "--connect", f"tcp://127.0.0.1:{port}",
+        second = iceperch("run", "--sink", "fake", "--connect", f"tcp://127.0.0.1:{port}",
                           "--status-socket", self.sock)
         self.assertEqual(second.returncode, 3, second.stderr)
         self.assertIn("already running", second.stderr)
@@ -198,7 +198,7 @@ class StatusSocketTest(unittest.TestCase):
         self.assertAlmostEqual(st["camera"]["output_fps"], 30, delta=2)
         self.assertGreater(st["stream"]["mbps"], 1)
         self.assertLess(st["phone"]["rtt_ms"], 100)
-        res = phonecam("status", "--status-socket", self.sock)
+        res = iceperch("status", "--status-socket", self.sock)
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("phone    connected", res.stdout)
         self.assertIn("fps received", res.stdout)

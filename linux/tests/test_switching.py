@@ -14,9 +14,9 @@ import signal
 import time
 import unittest
 
-from phonecam import pipeline as PL
-from phonecam.pipeline import OutputPipeline
-from phonecam.receiver import Receiver
+from iceperch import pipeline as PL
+from iceperch.pipeline import OutputPipeline
+from iceperch.receiver import Receiver
 
 from .support import FakePhoneProcess, FrameRecorder, LoopThread, free_port
 
