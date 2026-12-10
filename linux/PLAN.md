@@ -138,3 +138,7 @@ after each reconnect; 10 app background/foreground cycles added 10 fds.
   no mute or ended events, the longest frame gap was 100 ms, and Chrome measured 25.6–30.5 fps (dips while
   fakephone encodes). Before the reload, headless Chrome had stopped seeing the loopback reliably,
   probably because a GStreamer reader was killed mid-`REQBUFS` while being traced. The reload fixed that.
+- **Rename to Iceperch + new placeholder: passed (2026-12-10).** `install.sh` replaced the old phonecam install
+  (old service stopped and disabled, its files removed, Iriun's config kept moved aside). All 54 tests pass
+  (test_v4l2 with the service stopped). Firefox on camtest.html, real iPhone: the penguin placeholder shows
+  with correct colours while unplugged, live video on plug-in, placeholder back after unplug.
