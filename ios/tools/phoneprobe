@@ -165,10 +165,10 @@ def open_usb(timeout: float) -> socket.socket:
         sock = usbmux.connect_device(dev.device_id, P.DEFAULT_PORT)
     except usbmux.UsbmuxError as e:
         if e.number == usbmux.RESULT_CONNREFUSED:
-            raise SystemExit_(2, f"iPhone {dev.serial} found, but nothing listens on {P.DEFAULT_PORT}: "
+            raise SystemExit_(2, f"iPhone {dev.short_serial} found, but nothing listens on {P.DEFAULT_PORT}: "
                                  "is the Iceperch app open and in the foreground?")
         raise SystemExit_(2, f"usbmuxd connect failed: {e}")
-    print(f"connected over USB to {dev.serial}, port {P.DEFAULT_PORT}")
+    print(f"connected over USB to {dev.short_serial}, port {P.DEFAULT_PORT}")
     return sock
 
 

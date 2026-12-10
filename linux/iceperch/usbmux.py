@@ -105,6 +105,12 @@ class Device:
     product_id: int | None
     attached_at: float
 
+    @property
+    def short_serial(self) -> str:
+        """The last 4 characters of the serial, for logs. The full serial is the phone's permanent
+        identifier (UDID), and logs get pasted into bug reports."""
+        return f"...{self.serial[-4:]}" if self.serial else "?"
+
 
 class DeviceWatcher(threading.Thread):
     """Keeps the set of iPhones attached over USB, from usbmuxd's Listen events."""
@@ -187,7 +193,7 @@ class DeviceWatcher(threading.Thread):
                          time.monotonic())
             with self._lock:
                 self._devices[dev.device_id] = dev
-            log.info("iPhone attached on USB (device %d, serial %s)", dev.device_id, dev.serial or "?")
+            log.info("iPhone attached on USB (device %d, serial %s)", dev.device_id, dev.short_serial)
             self.changed.set()
         elif kind == "Detached":
             with self._lock:

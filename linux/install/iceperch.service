@@ -8,6 +8,17 @@ Type=exec
 ExecStart=%h/.local/bin/iceperch run --stats 60
 Restart=always
 RestartSec=2
+# The service decodes video from whatever iPhone is plugged in, so keep what a bad stream could reach
+# small. It only ever talks to Unix sockets (usbmuxd, its own status socket); with no AF_INET it cannot
+# open a network connection at all. (AF_NETLINK is for device discovery by GStreamer/udev.)
+# To run the unit against tools/fakephone over tcp://, don't edit this file (install.sh overwrites it):
+#   systemctl --user edit iceperch   and add   [Service] / RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET
+# Wi-Fi (V2-PLAN M6) will need AF_INET here, limited to the local network with IPAddressAllow/IPAddressDeny.
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
 
 [Install]
 WantedBy=default.target

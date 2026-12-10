@@ -1,7 +1,8 @@
 import AVFoundation
 import SwiftUI
 
-/// The app's one screen: camera preview, a status line, and a black overlay after 10 s.
+/// The app's one screen: camera preview, a status line, and a black overlay after 10 s (which still
+/// says "Live" while video is being sent).
 /// Tap: wake when dimmed, otherwise flip front/rear (the only control).
 struct ContentView: View {
     let model: AppModel
@@ -25,6 +26,14 @@ struct ContentView: View {
             .shadow(color: .black, radius: 4)
             if model.dimmed {
                 Color.black.ignoresSafeArea()
+                // The camera keeps running behind the dark screen: never look "off" while video is going out.
+                VStack {
+                    Spacer()
+                    Text(model.live ? "● Live · tap to wake" : "Tap to wake")
+                        .font(.caption)
+                        .foregroundStyle(model.live ? .red : .gray)
+                }
+                .padding(.bottom, 24)
             }
         }
         .contentShape(Rectangle())

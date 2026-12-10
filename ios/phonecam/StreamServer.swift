@@ -8,6 +8,10 @@ import PhonecamProtocol
 /// phone's loopback, so that is all v1 needs, and it keeps the unencrypted stream (and the Local Network
 /// prompt) off Wi-Fi until the pairing/encryption layer from SPEC.md exists.
 ///
+/// Known limit (stated in PRIVACY.md): loopback is shared by every app on the phone, and connections are
+/// not authenticated, so another app running in the background could connect here while Iceperch is open.
+/// The pairing layer closes this; until then the listener only exists while the app is on screen.
+///
 /// All state lives on `queue`; the public methods may be called from any thread.
 final class StreamServer: @unchecked Sendable {
     enum State: Equatable, Sendable {

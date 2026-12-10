@@ -57,6 +57,7 @@ class UsbmuxClientTest(unittest.TestCase):
         self.assertIsNotNone(dev)
         self.assertEqual(dev.device_id, 1)
         self.assertTrue(dev.serial.startswith("00008120-"))
+        self.assertEqual(dev.short_serial, "...0001")  # logs never carry the full serial (UDID)
 
         # Wi-Fi entries are ignored (v1 is USB only); a second USB phone becomes the newest.
         self.mux.attach(7, None, connection_type="Network")

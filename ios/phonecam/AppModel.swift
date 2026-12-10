@@ -16,6 +16,8 @@ final class AppModel {
     private(set) var dimmed = false
     private(set) var cameraName = "rear"
     private(set) var hot = false
+    /// A laptop is connected and video is being sent. Shown even on the dimmed screen.
+    private(set) var live = false
 
     let camera = CameraPipeline()
     private let server: StreamServer
@@ -184,6 +186,7 @@ final class AppModel {
     // MARK: status
 
     private func show(_ state: StreamServer.State) {
+        if case .connected = state { live = !cameraDenied } else { live = false }
         guard !cameraDenied else { return }
         switch state {
         case .stopped, .waiting:
