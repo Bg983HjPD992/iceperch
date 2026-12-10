@@ -1,4 +1,4 @@
-# phonecam wire protocol — v1
+# Iceperch wire protocol — v1
 
 The contract between the iPhone app (server) and the Linux service (client).
 Both sides build against this file. Change it only in a commit that updates both sides,
@@ -10,7 +10,7 @@ and bump `proto` when a change is not backward compatible.
 - Device port: **7341**.
 - USB (v1): the laptop reaches the phone's port through usbmuxd
   (`libusbmuxd` / `pymobiledevice3` usbmux connect, or `iproxy 7341 7341` during development).
-- Wi-Fi (after v1): the phone advertises `_phonecam._tcp` over Bonjour; same port, same protocol,
+- Wi-Fi (after v1): the phone advertises `_iceperch._tcp` over Bonjour; same port, same protocol,
   plus the pairing/encryption layer described in SPEC.md.
 - One client at a time. A second connection gets closed by the phone.
 

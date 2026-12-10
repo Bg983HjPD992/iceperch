@@ -1,6 +1,6 @@
 # Handoff: Linux laptop → Mac (2026-12-07)
 
-The Linux side of phonecam is done and tested. The iOS app is next and needs the Mac. This file has the
+The Linux side of Iceperch is done and tested. The iOS app is next and needs the Mac. This file has the
 project's state to date, the Mac setup, and the prompt that starts a Claude Code session there.
 
 ## Where the project stands
@@ -15,8 +15,8 @@ project's state to date, the Mac setup, and the prompt that starts a Claude Code
 - **Receiver:** PROTOCOL.md client with keyframe gate, KEYFRAME_REQ, PING/PONG round trip, 2 s liveness
   and reconnect within 1 s.
 - **USB:** a stdlib usbmuxd client. It sees the phone being plugged in and connects to port 7341. Checked
-  against the real iPhone 14 Pro: it reports "iPhone plugged in, but the phonecam app is not open".
-- **`phonecam status`:** mode, fps, Mbps, round trip, drops, decoder and module version.
+  against the real iPhone 14 Pro: it reports "iPhone plugged in, but the Iceperch app is not open".
+- **`iceperch status`:** mode, fps, Mbps, round trip, drops, decoder and module version.
 - **`install.sh`:** module config and a systemd user service. It switched the machine from Iriun's
   v4l2loopback 0.12 to the kernel's 0.15.3, which fixes a second camera app ending the first one's video.
   Iriun's config was renamed, not deleted, and `--uninstall` restores it.
@@ -26,8 +26,12 @@ project's state to date, the Mac setup, and the prompt that starts a Claude Code
 **Not done:**
 
 - The iOS app: everything in `ios/PLAN.md`.
+- On the Mac: build, check the icon in light/dark/tinted, then optionally rename the target/folders/PhonecamKit
+  to Iceperch. (2026-12-10: the project was renamed to Iceperch; display name "Iceperch", bundle id
+  `com.iceperch.app`. The Xcode project, target, `ios/phonecam/` folder and `PhonecamKit` kept their names so
+  the Mac build doesn't break. The new bundle id installs as a new app: delete the old "phonecam" one.)
 - Linux step 7's reboot check: after the next reboot, confirm the camera and service come back by themselves
-  (`phonecam status`), then open the camera in Firefox. Do this on the Linux laptop, in that session.
+  (`iceperch status`), then open the camera in Firefox. Do this on the Linux laptop, in that session.
 - Things that need the real stream: lag (< 150 ms target), sharpness vs Iriun, the cold-boot test, and Firefox
   frame rate on an idle machine.
 
@@ -56,7 +60,7 @@ tap-to-flip.
 ## Kickoff prompt for the Mac session
 
 ```
-This repo is phonecam: an iPhone 14 Pro as a webcam for an Ubuntu laptop. The Linux side is finished and
+This repo is Iceperch: an iPhone 14 Pro as a webcam for an Ubuntu laptop. The Linux side is finished and
 tested on the laptop; you're on the Mac to build the iOS app. Read CLAUDE.md, SPEC.md, PROTOCOL.md,
 HANDOFF.md and ios/PLAN.md first. PROTOCOL.md is the contract and the Linux side already implements it.
 linux/tools/fakephone is a working reference for the phone side.

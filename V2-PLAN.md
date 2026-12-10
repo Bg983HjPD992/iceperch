@@ -1,4 +1,4 @@
-# phonecam v2 — Plan
+# Iceperch v2 — Plan
 
 Written 2026-12-09, after v1 (USB only) was finished and tested on the Latitude 7420 with an iPhone 14 Pro.
 The goal is a version good enough to hand to strangers: it works on Linux machines other than the one it
@@ -18,7 +18,7 @@ removes a step for the user. Nothing here adds a control.
 
 | Release | Contents | Who sees it |
 |---|---|---|
-| **1.1** (M1–M3) | Runs on other machines, pauses when idle, Live indicator, notifications, `phonecam doctor`, packages | The owner, plus a TestFlight beta of 5–20 people |
+| **1.1** (M1–M3) | Runs on other machines, pauses when idle, Live indicator, notifications, `iceperch doctor`, packages | The owner, plus a TestFlight beta of 5–20 people |
 | **2.0** (M4–M6) | Wi-Fi, phone microphone, automatic framing and lens choice | Public launch (see ROLLOUT.md) |
 
 Nothing goes public before 2.0 passes the M7 checks. 1.1 is a private beta whose job is to find hardware
@@ -34,7 +34,7 @@ iOS features a phoneprobe check, and anything visible gets a real browser check 
 v1 assumes Ubuntu 24.04, Intel graphics and v4l2loopback 0.15.3. That covers one laptop.
 
 - **Decoding:** pick the decoder at startup, in this order: VA-API (Intel, AMD), `nvh264dec` (NVIDIA with
-  the proprietary driver), software. Record the choice in `phonecam status`. The GPU 709→601 colour step
+  the proprietary driver), software. Record the choice in `iceperch status`. The GPU 709→601 colour step
   needs a matching path on each (or a software conversion that stays under ~30% of a core).
 - **v4l2loopback:** handle 0.12 (Debian, older Ubuntu, Mint), 0.13+ and the module missing entirely, with a
   clear message in each case. Never break another app's loopback device.
@@ -57,7 +57,7 @@ v1 assumes Ubuntu 24.04, Intel graphics and v4l2loopback 0.15.3. That covers one
    RESUME and PAUSE), a neutral "Connected" line otherwise. No new controls.
 3. **Desktop notifications** (via `notify-send` / the freedesktop D-Bus API, ignored if unavailable): phone
    connected, phone disconnected (only if it was live), "phone is hot, dropped to 720p". Rate-limited.
-4. **`phonecam doctor`:** walks the chain and says in plain words what is wrong and what to type: module
+4. **`iceperch doctor`:** walks the chain and says in plain words what is wrong and what to type: module
    loaded, device label, usbmuxd, phone seen, phone trusted, app open, decoder, a reader open, frames
    arriving. Exit code 0 when everything is fine.
 5. **Colour for every browser.** Today live video is converted to BT.601 because Firefox treats the device
@@ -65,7 +65,7 @@ v1 assumes Ubuntu 24.04, Intel graphics and v4l2loopback 0.15.3. That covers one
    patch test. Then either find one conversion acceptable to all, or choose per reader (the reader's process
    name is visible when it opens the device). Pick the simplest option that keeps Firefox within 2 units.
 - Test: open and close the camera in Firefox 10 times: the phone pauses and resumes each time, video in
-  < 1 s, the indicator matches. `phonecam doctor` reports correctly with each link in the chain broken in turn.
+  < 1 s, the indicator matches. `iceperch doctor` reports correctly with each link in the chain broken in turn.
 
 ### M3 — Packaging and the App Store
 
@@ -88,9 +88,9 @@ As in SPEC.md milestone 4. Details to settle at the start of the milestone and r
 
 - **Pairing:** on the first USB session the laptop asks for a key (`PAIR_REQ`); the phone generates a
   32-byte key, stores it in the Keychain against the laptop's id, and returns it. The laptop keeps it in
-  `~/.config/phonecam/` (0600). The phone shows "Paired with <hostname>"; a long press on that line
+  `~/.config/iceperch/` (0600). The phone shows "Paired with <hostname>"; a long press on that line
   forgets all laptops (the one exception to "no controls", and only under the status line).
-- **Discovery:** the phone advertises `_phonecam._tcp` with Bonjour; the laptop browses with Avahi
+- **Discovery:** the phone advertises `_iceperch._tcp` with Bonjour; the laptop browses with Avahi
   (`python-zeroconf` or `avahi-browse`). `NSLocalNetworkUsageDescription` and `NSBonjourServices` in the
   app. iOS shows its local-network prompt once.
 - **Encryption:** the Wi-Fi listener accepts only a connection that proves it holds the key (challenge and
@@ -102,9 +102,9 @@ As in SPEC.md milestone 4. Details to settle at the start of the milestone and r
   seconds of a clear queue). Step 6's frame dropping remains the backstop. Tune on real networks.
 - **Switching:** the laptop prefers USB. The phone keeps one live client but lets a USB connection from the
   paired laptop replace a Wi-Fi one. The Linux side already switches inputs without losing the camera.
-- **Status:** "Live via Wi-Fi" on the phone; link, bitrate and a weak-network hint in `phonecam status` and
+- **Status:** "Live via Wi-Fi" on the phone; link, bitrate and a weak-network hint in `iceperch status` and
   `doctor` (including "this network blocks device-to-device traffic").
-- **Battery and heat:** on Wi-Fi the phone isn't charging. Show the battery level in `phonecam status`;
+- **Battery and heat:** on Wi-Fi the phone isn't charging. Show the battery level in `iceperch status`;
   notify at 20%.
 - Tests: SPEC's three (30 min on home Wi-Fi with no freeze over 1 s; cable pulled mid-call → Wi-Fi within
   3 s and back; an unpaired laptop refused) plus `tc netem` runs on Linux (100 ms jitter, 2% loss, a 5 Mbps
@@ -140,7 +140,7 @@ As in SPEC.md milestone 4. Details to settle at the start of the milestone and r
 - All tests from v1 and M1–M6 pass on the support table's machines.
 - A clean-install walkthrough by someone who has never seen the project, using only the README and the
   App Store page, with no help.
-- A week of the owner's daily use on the desktop with no reinstall, no `phonecam` command typed and no
+- A week of the owner's daily use on the desktop with no reinstall, no `iceperch` command typed and no
   surprises.
 - Then follow ROLLOUT.md.
 

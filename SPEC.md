@@ -1,4 +1,4 @@
-# phonecam — Spec
+# Iceperch — Spec
 
 Source: "iPhone Webcam for Linux — Scope" doc, as of Nov 25, 2026. Keep the Decisions table current.
 
@@ -26,7 +26,7 @@ Build a two-part tool: an iPhone app plus a Linux background service that turns 
 The phone does all the image work and serves a compressed stream. The laptop service receives it and keeps a virtual camera running full time, whether or not a phone is connected.
 
 ```
-iPhone app                                   Linux laptop: phonecam service
+iPhone app                                   Linux laptop: iceperch service
 -----------                                  ------------------------------
 Rear or front camera                         Browser, Teams, Zoom
   (auto portrait crop, 24-30 fps)              (see an ordinary webcam)
@@ -105,7 +105,7 @@ The app's job is to capture from the camera, let Apple's image processing do the
 
 ## Laptop side
 
-A small background service, `phonecam`, starts at login and owns the virtual camera full time. That fixes the problem where browsers only see a v4l2loopback camera while something is already writing video to it.
+A small background service, `iceperch`, starts at login and owns the virtual camera full time. That fixes the problem where browsers only see a v4l2loopback camera while something is already writing video to it.
 
 **What it does**
 
@@ -121,7 +121,7 @@ A small background service, `phonecam`, starts at login and owns the virtual cam
 - Output format fixed at 1920×1080, 30 fps, YUYV. That is the format meeting apps and browsers accept most reliably.
 - If the phone drops to 720p when it gets hot, the service scales back up to 1080p, so the camera's format never changes.
 - Runs as a systemd user service. Install puts the modprobe config, the service file and a `usbmuxd` dependency in place.
-- One command for checking on it, `phonecam status`, showing the link, bitrate, frame rate, lag and drops. No tray icon and no window.
+- One command for checking on it, `iceperch status`, showing the link, bitrate, frame rate, lag and drops. No tray icon and no window.
 
 **Lag target.** From camera to screen, aim for under 150 ms on USB and under 250 ms on Wi-Fi. Audio comes from the laptop, so much more than that makes your lips visibly trail your voice.
 
@@ -142,7 +142,7 @@ The build runs in four steps, and each one ends with a test you can run in a few
 1. **Wired proof of concept.** The iPhone app captures, encodes and serves the stream over USB. On the laptop, `iproxy` plus a single GStreamer command feeds v4l2loopback.
     - Test: with the phone in portrait, a meeting preview shows 1080p30 that is visibly sharper and steadier than Iriun, side by side in the same light.
     - Test: a clap on camera shows under 150 ms lag (film the laptop screen and the clap with a second phone).
-2. **Always-on laptop service.** `phonecam` runs as a systemd user service, with the placeholder frame, automatic reconnection and hardware decoding.
+2. **Always-on laptop service.** `iceperch` runs as a systemd user service, with the placeholder frame, automatic reconnection and hardware decoding.
     - Test: with a meeting open, unplug and replug the phone 5 times. The meeting never loses the camera, and video comes back within 3 seconds each time.
     - Test: from a cold boot, open the app and plug in, touching nothing on the laptop. The video is live in the browser.
 3. **Automatic image quality.** Face-driven exposure and focus, HDR, low-light frame rate and heat step-down.
@@ -165,7 +165,7 @@ Note: the Linux half of milestone 2 is being built first, against `linux/tools/f
 | Wi-Fi | After v1 | v1 is USB only. Milestone 4 moves to a later version. |
 | Apple Developer account | Not yet | Free signing: reinstall from the Mac every 7 days. Revisit once it's used daily. |
 | Audio | Out of scope | Headphones handle audio. |
-| Name | phonecam | |
+| Name | Iceperch | |
 | Placeholder/live switching (Linux) | One pipeline; `compositor force-live` with the placeholder on the bottom pad and a long-lived live lane (funnel → GPU colour conversion) on the pad above it. Only the decoder is created per phone connection, on a funnel request pad | Output is clocked at 30 fps whatever the phone does. The lane pad repeats its last frame, which gives the 2 s hold; its alpha then goes to 0. Colorimetry is pinned on every input so the sink caps never change. Prototyped and tested 2026-11-25; the converter moved out of the per-connection bin on 2026-12-08 because GStreamer 1.24's VA plugin leaks fds per start. Details in `linux/PLAN.md`. |
 | Hold timing (Linux) | Placeholder returns 2 s after the last *decoded* frame, whatever the cause (clean close, stall, decoder failure) | Stops a silent stall from freezing the picture for the 2 s liveness timeout plus another 2 s hold. |
 | Colour (Linux) | Live video reaches the virtual camera as BT.601 limited-range values: the phone's BT.709 HD stream is converted on the laptop (GPU on the VA path), and the device is labelled bt601 where v4l2loopback allows it | Measured: browsers ignore the label; Firefox (the meeting browser) displays the camera as BT.601, Chrome as BT.709, so one must be favoured. Firefox is now exact (every patch within 2 units); Chrome shows saturated colours ~10% off. The phone keeps sending standard BT.709, so PROTOCOL.md is unchanged. 2026-11-25. |

@@ -1,6 +1,6 @@
 # Privacy policy
 
-phonecam (the iPhone app and the Linux service) collects no data.
+Iceperch (the iPhone app and the Linux service) collects no data.
 
 - **Camera.** The app uses the camera only while it is open on screen, and sends the video only through the
   USB cable to the computer it is plugged into. The app accepts connections on the phone's loopback

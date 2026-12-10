@@ -1,4 +1,4 @@
-# phonecam
+# Iceperch
 
 Turns an iPhone 14 Pro into a simple, fire-and-forget webcam for an Ubuntu laptop (Dell Latitude 7420,
 Intel Iris Xe). Two parts: an iOS app (`ios/`) that captures, encodes and serves H.264, and a Linux
@@ -9,7 +9,7 @@ user service (`linux/`) that receives it and feeds a v4l2loopback virtual camera
 
 ## Product rules (don't break these)
 
-- No settings. The only control in the app is tap-to-flip front/rear. The Linux side has no UI beyond `phonecam status`.
+- No settings. The only control in the app is tap-to-flip front/rear. The Linux side has no UI beyond `iceperch status`.
 - The virtual camera "iPhone Camera" always exists and always produces frames (placeholder when no phone).
   Video apps must never lose the device.
 - Output to v4l2loopback is fixed: 1920×1080, 30 fps, YUYV. Never renegotiate the sink format at runtime.
@@ -20,12 +20,12 @@ user service (`linux/`) that receives it and feeds a v4l2loopback virtual camera
 ```
 README.md  LICENSE  PRIVACY.md  SPEC.md  PROTOCOL.md  CLAUDE.md
 linux/
-  phonecam/        Python package: service, receiver, pipeline, status socket
+  iceperch/        Python package: service, receiver, pipeline, status socket
   tools/fakephone  test sender implementing the phone side of PROTOCOL.md
   install/         modprobe config, systemd user unit, install.sh
   tests/
 ios/               iOS app (built on the Mac only); see ios/PLAN.md
-  phonecam/        app sources (Xcode synchronized folder: new files need no project edits)
+  phonecam/        app sources (Xcode synchronized folder; keeps its pre-rename name for now)
   PhonecamKit/     Swift package: PROTOCOL.md framing, `swift test` on the Mac
   tools/phoneprobe checks the app's stream over USB from the Mac
   run.sh           build + install + launch on the plugged-in iPhone
@@ -39,7 +39,7 @@ ios/               iOS app (built on the Mac only); see ios/PLAN.md
   switches between a placeholder source and the live decode branch (e.g. `input-selector` or
   `compositor`), rather than tearing down `v4l2sink`. This is the main technical risk; prototype it first.
 - On disconnect: hold the last live frame 2 s, then placeholder; reconnect with backoff.
-- Runs as a systemd **user** service. `phonecam status` talks to it over a Unix socket.
+- Runs as a systemd **user** service. `iceperch status` talks to it over a Unix socket.
 - v4l2loopback: `options v4l2loopback exclusive_caps=1 card_label="iPhone Camera" devices=1`.
   `exclusive_caps=1` is required for Chrome; it also means browsers only see the device while a
   producer is writing, which is why the placeholder must run from service start.

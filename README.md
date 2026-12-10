@@ -1,6 +1,11 @@
-# phonecam
+![Iceperch: A free, open-source iPhone webcam for Linux. Plug it in and it's there.](brand/social-preview.png)
 
-Use an iPhone as a sharp, steady webcam on Linux, over the USB cable.
+# Iceperch
+
+A free, open-source iPhone webcam for Linux. Plug it in and it's there.
+
+Use an iPhone as a sharp, steady webcam on Linux, over the USB cable. On the App Store (not yet released) it
+will be **Webcam for Linux: Iceperch**.
 
 Plug the phone in, open the app, and a camera called **"iPhone Camera"** shows up in Firefox, Chrome, Zoom,
 Teams and anything else that uses a webcam. There are no settings: the only control is tapping the phone's
@@ -20,7 +25,7 @@ screen to switch between the front and rear cameras.
 ## How it works
 
 ```
-iPhone app  --H.264 over USB (usbmuxd)-->  phonecam service  -->  v4l2loopback "iPhone Camera"  -->  your apps
+iPhone app  --H.264 over USB (usbmuxd)-->  iceperch service  -->  v4l2loopback "iPhone Camera"  -->  your apps
 ```
 
 The app is a small video server on the phone. The Linux service (Python + GStreamer, running as a systemd
@@ -32,20 +37,21 @@ camera. The wire format is in [PROTOCOL.md](PROTOCOL.md) and the design in [SPEC
 ```
 sudo apt install git usbmuxd python3-gi gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base \
     gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
-git clone <this repository> phonecam
-phonecam/linux/install/install.sh
+git clone <this repository> iceperch
+iceperch/linux/install/install.sh
 ```
 
 `install.sh` runs as your normal user and asks for your password once, for the virtual camera's module
 settings. It checks for missing packages and tells you what to install. It won't silently replace another
 app's virtual camera settings (for example Iriun's): it stops and explains, and
 `install.sh --disable-conflicting` sets them aside (renamed, never deleted). `install.sh --uninstall`
-removes phonecam and puts them back.
+removes Iceperch and puts them back. If you installed it under its earlier name, phonecam, `install.sh`
+stops and disables the old service, replaces it, and tells you what it did.
 
 Check it with:
 
 ```
-phonecam status
+iceperch status
 ```
 
 ## Install on the iPhone
@@ -67,4 +73,4 @@ The first time you plug the phone into the laptop, tap **Trust** on the phone.
 
 ## License
 
-MIT, see [LICENSE](LICENSE). iPhone is a trademark of Apple Inc.; this project is not affiliated with Apple.
+MIT, see [LICENSE](LICENSE). Logo drawn by the developer's kid. iPhone is a trademark of Apple Inc.; this project is not affiliated with Apple.

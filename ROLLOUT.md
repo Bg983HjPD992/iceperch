@@ -1,4 +1,4 @@
-# phonecam — Rollout plan
+# Iceperch — Rollout plan
 
 Written 2026-12-09. Budget: the Apple Developer Program ($99/yr) and nothing else. No advertising: the plan
 is to be easy to find for people already searching, and to be good enough that they tell others.
@@ -12,22 +12,40 @@ iPhone USB webcams), "Penguin Lens" (penguinlens.com is a live tech-news site; S
 PENGUIN trademark owners in class 9), "Tuxcam" (github.com/gcnewbief/Tuxcam, a Linux webcam tool, already
 uses it). Backup: "Snowwaddle" (also clean). App Store names may not include "iPhone".
 
-Checked: iceperch.com and iceperch.dev have no DNS record (likely free); no GitHub repo or account, no PyPI or
-npm package, no App Store app, no ICEPERCH trademark found; on the web the phrase appears only in ice-fishing
-articles. Still to do: reserve the name in App Store Connect, register iceperch.dev, claim the GitHub org, run
-the USPTO search, and check the AUR, Ubuntu packages and social handles by hand.
+Checked: no GitHub repo or account, no PyPI or npm package, no App Store app; on the web the phrase appears only
+in ice-fishing articles. Done 2026-12-10: USPTO search (no ICEPERCH mark), AUR and Ubuntu packages (no
+`iceperch` package), GitHub repo `iceperch` created.
 
-App Store name: "Webcam for Linux: Iceperch" (keyword first, brand last; "for Linux" describes compatibility,
-so no Linux Foundation sublicense is needed). Rename in one commit: app display name, bundle id
-(`dev.k7q2.iceperch`), command, service, socket, config paths, Bonjour type, repo. Keep the virtual device
-label "iPhone Camera".
+- **Domain:** iceperch.com. It will point at GitHub Pages once the site exists (no CNAME file in the repo yet).
+- **Bundle id:** `com.iceperch.app`. It can never change after the first App Store Connect upload.
+
+Still to do: reserve the name in App Store Connect, point iceperch.com at GitHub Pages when the site exists.
+
+App Store name: "Webcam for Linux: Iceperch" (keyword first, brand last). "for Linux" only ever describes
+compatibility, never the brand, so no Linux Foundation sublicense is needed. Guideline 5.2.5: "iPhone" never
+goes in the App Store name, subtitle or keywords. Home-screen display name: "Iceperch".
+
+Renamed 2026-12-10: app display name, bundle id, command (`iceperch`), Python package, systemd user unit,
+status socket, install paths, docs. The virtual device label stays "iPhone Camera". The Xcode project, target,
+`ios/phonecam/` folder and `PhonecamKit` keep their names until they can be renamed on the Mac.
+
+Tagline: "A free, open-source iPhone webcam for Linux. Plug it in and it's there." Wordmark: Fira Sans
+ExtraBold (SIL OFL).
 
 ## 2. Logo
 
 Chosen 2026-12-09: a hand-drawn penguin by the developer's kid, traced from the original marker drawing (the pen
 lines are theirs). One eye is a big monocle that reads as a camera lens; inside it is tinted light blue. Sky-blue
-background, navy ink, white belly, orange beak and feet. A second drawing (the penguin perched on an ice ledge in
-the sun) is reserved for the website header and the first App Store screenshot.
+background, navy ink, white belly, orange beak and feet. Credit: "Logo drawn by the developer's kid". A second
+drawing (the penguin perched on an ice ledge in the sun) is for the website header and the first App Store
+screenshot:
+
+- `brand/scene.svg` and `brand/scene.png`: the artwork, no text.
+- `brand/social-preview.png` (1280×640): wordmark and tagline; the README header and the GitHub social preview.
+- `brand/placeholder-1920x1080.png`: a candidate "no phone connected" frame ("Waiting for iPhone… Plug it in and
+  open Iceperch."). Not wired into the service yet.
+
+Logo files:
 
 - `brand/logo.svg` (source) and `brand/logo-1024.png` (App Store size, opaque, square; iOS rounds the corners).
 - `brand/logo-dark.svg` and `brand/logo-tinted.svg`: dark (transparent background, lighter navy) and tinted
@@ -41,7 +59,7 @@ Palette: navy #0E1B2C, white #F4F8FB, orange #F29A38, lens #BFE0FA, sky #9CCDF0 
 ## 3. Before launch (free)
 
 - **GitHub repo** (public mirror of Forgejo): description and topics (`linux`, `webcam`, `iphone`,
-  `v4l2loopback`, `virtual-camera`, `ubuntu`), a 20-second GIF at the top of the README (plug in → live in
+  `v4l2loopback`, `virtual-camera`, `ubuntu`, `gstreamer`), a 20-second GIF at the top of the README (plug in → live in
   Firefox), the support table from V2-PLAN M1, GitHub Releases with the `.deb`.
 - **GitHub Sponsors and/or Liberapay** linked from the README and the release page, with one honest line:
   "Donations cover the $99/yr Apple fee that keeps the app on the App Store." No in-app tip.
@@ -50,7 +68,7 @@ Palette: navy #0E1B2C, white #F4F8FB, orange #F29A38, lens #BFE0FA, sky #9CCDF0 
 - **Packages:** Launchpad PPA (Ubuntu, Mint, Pop!_OS), AUR, Fedora COPR. All free.
 - **App Store page:** subtitle mentions Linux ("Webcam for Linux over USB and Wi-Fi"), keywords: linux,
   ubuntu, fedora, webcam, usb webcam, virtual camera, zoom, teams. Three screenshots: phone screen live,
-  Firefox showing the camera, `phonecam status`. Free, no in-app purchases.
+  Firefox showing the camera, `iceperch status`. Free, no in-app purchases.
 - **Beta (1.1):** TestFlight, 5–20 people, ideally with AMD, NVIDIA and non-Ubuntu machines. Find them in
   places you already are, or in one r/linux "looking for testers" post.
 
@@ -75,7 +93,7 @@ free and open source.
 
 ## 5. After launch
 
-- Issues on GitHub only; templates ask for `phonecam doctor` output, which answers most questions.
+- Issues on GitHub only; templates ask for `iceperch doctor` output, which answers most questions.
 - Watch the first two weeks closely: install failures on distros you didn't test are the likely problem.
   Fix and release quickly; that matters more than new features.
 - Once a year: renew the Apple membership (if donations don't cover it, it's still worth it for the owner's
