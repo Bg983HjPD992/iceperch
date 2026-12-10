@@ -3,29 +3,40 @@
 Written 2026-12-09. Budget: the Apple Developer Program ($99/yr) and nothing else. No advertising: the plan
 is to be easy to find for people already searching, and to be good enough that they tell others.
 
-## 1. Name (before the repo goes public)
+## 1. Name
 
-"phonecam" is already used by an open-source project (github.com/mortie/phonecam), and App Store names
-may not include "iPhone". Pick a name that is free on the App Store, GitHub, the AUR, PyPI and as a
-`.org`/`.dev` domain (a domain is optional; GitHub Pages is free). Candidates, not yet checked:
+Chosen 2026-12-09: **Iceperch**. A perch on the ice is where a penguin stands and where the phone sits; the
+penguin icon supplies the bird. It is a coined name: no product, project or trademark uses it in any check so
+far. Rejected: "phonecam" (github.com/mortie/phonecam exists), "Tethercam" (four GitHub projects, two of them
+iPhone USB webcams), "Penguin Lens" (penguinlens.com is a live tech-news site; Snapchat filters share the name;
+PENGUIN trademark owners in class 9), "Tuxcam" (github.com/gcnewbief/Tuxcam, a Linux webcam tool, already
+uses it). Backup: "Snowwaddle" (also clean). App Store names may not include "iPhone".
 
-| Name | For | Against |
-|---|---|---|
-| **Tethercam** | Says "phone on a cable as a camera"; easy to spell; works as a command (`tethercam status`) | Sounds USB-only once Wi-Fi arrives (still true in spirit: it's paired to one machine) |
-| **Penguin Lens** | Says Linux without saying Linux (Tux); friendly, memorable icon | Two words; command would be `penguinlens` |
-| **Steadylens** | Says the product's main promise ("steady beats clever") | Says nothing about Linux; close to "Steadicam" (a trademark), check that first |
+Checked: iceperch.com and iceperch.dev have no DNS record (likely free); no GitHub repo or account, no PyPI or
+npm package, no App Store app, no ICEPERCH trademark found; on the web the phrase appears only in ice-fishing
+articles. Still to do: reserve the name in App Store Connect, register iceperch.dev, claim the GitHub org, run
+the USPTO search, and check the AUR, Ubuntu packages and social handles by hand.
 
-Recommendation: **Tethercam** if it is free, Penguin Lens otherwise. Rename in one commit: app display name,
-bundle id (`dev.k7q2.<name>`), command, service, socket, config paths, Bonjour type, repo. Keep the virtual
-device label "iPhone Camera".
+App Store name: "Webcam for Linux: Iceperch" (keyword first, brand last; "for Linux" describes compatibility,
+so no Linux Foundation sublicense is needed). Rename in one commit: app display name, bundle id
+(`dev.k7q2.iceperch`), command, service, socket, config paths, Bonjour type, repo. Keep the virtual device
+label "iPhone Camera".
 
 ## 2. Logo
 
-`brand/logo.svg` (source) and `brand/logo-1024.png` (App Store size): a camera lens on a deep-blue rounded
-square with a cable leaving the bottom, readable at 29 px. It doesn't depend on the name. If the name
-becomes Penguin Lens, a small penguin silhouette in the lens's highlight is an easy variant.
-App Store icons must be a square with no transparency (iOS rounds the corners itself): export the flat
-square from the SVG for Xcode's asset catalogue.
+Chosen 2026-12-09: a hand-drawn penguin by the developer's kid, traced from the original marker drawing (the pen
+lines are theirs). One eye is a big monocle that reads as a camera lens; inside it is tinted light blue. Sky-blue
+background, navy ink, white belly, orange beak and feet. A second drawing (the penguin perched on an ice ledge in
+the sun) is reserved for the website header and the first App Store screenshot.
+
+- `brand/logo.svg` (source) and `brand/logo-1024.png` (App Store size, opaque, square; iOS rounds the corners).
+- `brand/logo-dark.svg` and `brand/logo-tinted.svg`: dark (transparent background, lighter navy) and tinted
+  (grayscale) appearances.
+- `ios/phonecam/Assets.xcassets/AppIcon.appiconset`: Any, Dark and Tinted, wired up with
+  `ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon`.
+- `brand/web/`: favicon (SVG and ICO, cropped tighter), apple-touch-icon and 192/512 px icons for the site.
+
+Palette: navy #0E1B2C, white #F4F8FB, orange #F29A38, lens #BFE0FA, sky #9CCDF0 to #5D9CD4.
 
 ## 3. Before launch (free)
 
