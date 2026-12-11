@@ -63,6 +63,11 @@ which bytes go out and in what order (HELLO first, FORMAT before the IDR that fo
   VPN & Device Management) before the app will launch. Developer Mode must be on.
 - The project uses Xcode's synchronized folder group: Swift files added under `ios/Iceperch/` build without
   project edits.
+- App Store Connect: the explicit App ID `com.iceperch.webcam` was registered by hand (automatic signing used the
+  paid team's wildcard profile, so the New App form's bundle-id list was empty); app record created 2026-12-10.
+- `ios/Iceperch/PrivacyInfo.xcprivacy`: no tracking, no collected data types; the one required-reason API is
+  UserDefaults (CA92.1: the app's own camera choice and test hooks). Re-check it when adding APIs on Apple's
+  required-reason list (file timestamps, system boot time, disk space, active keyboards) or any SDK.
 
 ## Stream server (step 2 notes)
 
