@@ -1,8 +1,9 @@
-# Iceperch wire protocol — v1
+# Iceperch wire protocol — v1 (rev 2)
 
 The contract between the iPhone app (server) and the Linux service (client).
 Both sides build against this file. Change it only in a commit that updates both sides,
-and bump `proto` when a change is not backward compatible.
+and bump `proto` when a change is not backward compatible. Compatible additions bump `rev` instead:
+laptops up to v1 refuse any `proto` other than 1, so `proto` stays 1 for as long as old laptops matter.
 
 ## Transport
 
@@ -39,6 +40,8 @@ do not break older peers.
 | 0x03 | FORMAT      | phone → laptop  | Same JSON as HELLO; sent when camera, orientation, resolution or fps changes. Next FRAME is a keyframe. |
 | 0x10 | KEYFRAME_REQ| laptop → phone  | Empty. Phone sends an IDR as soon as possible. |
 | 0x11 | CLIENT      | laptop → phone  | UTF-8 JSON, see below. Sent right after HELLO, and again when its contents change. |
+| 0x12 | PAUSE       | laptop → phone  | Empty (rev 2). No app is using the camera: stop sending FRAMEs. See "Pause". |
+| 0x13 | RESUME      | laptop → phone  | Empty (rev 2). An app opened the camera: send FRAMEs again, starting with an IDR. |
 | 0x20 | PING        | either          | u64 BE sender timestamp (µs, sender's monotonic clock). |
 | 0x21 | PONG        | either          | Echo of the PING payload. Used for round-trip / lag stats. |
 
@@ -46,7 +49,8 @@ do not break older peers.
 
 ```json
 {
-  "proto": 1,
+  "proto": 1,                  // breaking version; a laptop refuses anything else
+  "rev": 2,                    // compatible additions; absent = 1 (phones before PAUSE/RESUME)
   "app": "0.1.0",
   "device": "iPhone15,2",
   "camera": "rear",            // "rear" | "front"
@@ -65,7 +69,8 @@ Fields may be added; receivers ignore unknown fields.
 
 ```json
 {
-  "matrix": "bt601"            // colour matrix the laptop wants: "bt709" | "bt601"
+  "matrix": "bt601",           // colour matrix the laptop wants: "bt709" | "bt601"
+  "rev": 2                     // the laptop's rev; absent = 1 (never sends PAUSE/RESUME)
 }
 ```
 
@@ -80,6 +85,19 @@ Fields may be added; receivers ignore unknown fields.
 - Each connection starts at `bt709`, so a laptop that never sends CLIENT gets what v1 sent. An older phone
   skips CLIENT (unknown type) and keeps sending BT.709; the laptop converts it, at a higher CPU cost.
 - An unknown `matrix` value is ignored (the phone keeps what it sends). Fields may be added.
+
+### Pause (rev 2)
+
+- The laptop watches who has its virtual camera open. With no app on it for 10 s it sends PAUSE; when an
+  app opens it, RESUME. It sends either only to a phone whose HELLO says `rev` ≥ 2.
+- Right after CLIENT, the laptop sends PAUSE or RESUME to say where things stand (PAUSE straight away if no
+  app has had the camera open for 10 s, or ever since the laptop service started).
+- On PAUSE the phone stops encoding and sending FRAMEs but keeps its camera running, and keeps PINGing.
+  On RESUME it sends an IDR as soon as possible and then FRAMEs as usual. Target: live video on the laptop
+  under 1 s after the app opened the camera.
+- The phone shows a live indicator between RESUME and PAUSE. With a laptop that never sends them (rev 1),
+  video is always going out, so the indicator is always on while connected.
+- Each connection starts unpaused; an older phone skips PAUSE/RESUME (unknown types) and keeps streaming.
 
 ## Stream rules
 
@@ -96,7 +114,9 @@ Fields may be added; receivers ignore unknown fields.
 ## Liveness
 
 - Phone sends PING every 1 s; laptop answers PONG (and vice versa if the laptop wants RTT).
-- Laptop: no FRAME for 2 s → treat link as dead, close, show placeholder, reconnect.
+- Laptop: no FRAME for 2 s → treat link as dead, close, show placeholder, reconnect. While the phone is
+  paused there are no FRAMEs: then no message at all (PING included) for 3 s means dead. After RESUME the
+  2 s FRAME rule applies again from the RESUME.
 - Phone: send queue above ~0.5 s of video → drop non-IDR frames until it drains, then send an IDR.
 
 ## Test sender

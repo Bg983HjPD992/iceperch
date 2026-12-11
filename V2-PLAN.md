@@ -190,6 +190,13 @@ v1 assumes Ubuntu 24.04, Intel graphics and v4l2loopback 0.15.3. That covers one
    dims. An app opening the camera sends `RESUME`, and the phone starts with an IDR. Target: live video in
    under 1 s from the app opening the camera.
    PROTOCOL.md change (both sides in one commit, version bump in HELLO).
+   *Status 2026-12-11: done.* The bump is `"rev": 2`, not `proto` 2: laptops up to v1 refuse any proto but 1,
+   so a proto-2 phone would have no video on every beta install (decided with the owner). Readers come from
+   inotify on the device node plus doctor's /proc scan (an open closed within 0.1 s, e.g. a browser listing
+   cameras, doesn't count). Paused, the laptop keeps the link alive on PINGs and keeps its decoder. Real phone
+   through a dev service, Firefox opened and closed 10 times (user): paused and resumed every time on one
+   connection, first keyframe 61–151 ms after the camera was opened (23–57 ms after RESUME). The phone does
+   not dim on PAUSE (it already dims after 10 s untouched).
 2. **Live indicator on the phone.** A thin red border while a laptop app is actually viewing (between
    RESUME and PAUSE), a neutral "Connected" line otherwise. No new controls. The security patch of
    2026-12-10 already keeps a "● Live · tap to wake" line on the dimmed screen; this item replaces its

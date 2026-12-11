@@ -11,6 +11,8 @@ system usbmuxd, using the Linux service's own stdlib modules (linux/iceperch/pro
   phoneprobe --connect tcp://127.0.0.1:7341   probe a TCP address instead (e.g. linux/tools/fakephone)
   phoneprobe --matrix bt601,bt709 -t 10       send CLIENT after HELLO, then the next value half-way; check
                                  each switch reaches the SPS VUI at an IDR within 1 s and sticks
+  phoneprobe --pause 5 -t 25     5 PAUSE/RESUME cycles (rev 2 phones): frames stop within 0.3 s, PINGs go
+                                 on, and video restarts with a keyframe; reports RESUME -> keyframe time
 
 Like the laptop it sends KEYFRAME_REQ after HELLO, PINGs every 1 s and answers PINGs with PONG.
 Exit status 0 = no protocol problems found, 1 = problems (listed), 2 = could not connect.
@@ -34,6 +36,8 @@ NAL_NAMES = {1: "slice", 5: "IDR", 6: "SEI", 7: "SPS", 8: "PPS", 9: "AUD"}
 # SPS VUI (primaries, transfer, matrix) per CLIENT matrix (PROTOCOL.md). 601 may be written as matrix 5 or 6.
 VUI_TAGS = {"bt709": {(1, 1, 1)}, "bt601": {(6, 1, 6), (6, 1, 5)}}
 SWITCH_WITHIN_S = 1.0
+PAUSE_STOPS_WITHIN_S = 0.3   # frames already on their way when PAUSE arrives
+RESUME_KEY_WITHIN_S = 0.5    # RESUME -> first keyframe (the laptop's whole budget is 1 s)
 
 
 def nal_types(au: bytes) -> list[int]:
@@ -257,6 +261,10 @@ def probe(args) -> int:
         if m not in VUI_TAGS:
             raise SystemExit_(2, f"--matrix: unknown value {m!r} (bt709 or bt601)")
     clients_sent: list[tuple[float, str]] = []  # (t, matrix)
+    pause_events: list[tuple[float, bool]] = []  # (t, paused)
+    frames_while_paused = 0
+    resume_waits: list[float] = []  # RESUME -> first frame (must be a keyframe)
+    awaiting_resume_frame: float | None = None
     vui_seen: list[tuple[float, tuple]] = []     # (t, (primaries, transfer, matrix)) of every SPS
 
     def problem(msg: str) -> None:
@@ -275,6 +283,19 @@ def probe(args) -> int:
                 sock.sendall(P.pack_json(P.MsgType.CLIENT, {"matrix": matrices[k]}))
                 clients_sent.append((now - start, matrices[k]))
                 print(f"{now - start:6.2f}s -> CLIENT {{\"matrix\": \"{matrices[k]}\"}}")
+        if args.pause and hello is not None and len(pause_events) < 2 * args.pause:
+            # Cycles spread over the run: paused for the first half of each slot, then resumed.
+            k = len(pause_events)
+            slot = (args.seconds - 1.0) / args.pause
+            if now - start >= 0.5 + (k // 2) * slot + (k % 2) * slot / 2:
+                pause = k % 2 == 0
+                if k == 0 and not clients_sent:  # say we are rev 2, like the laptop does
+                    sock.sendall(P.pack_json(P.MsgType.CLIENT, {"rev": P.PROTO_REV}))
+                sock.sendall(P.pack(P.MsgType.PAUSE if pause else P.MsgType.RESUME))
+                pause_events.append((now - start, pause))
+                if not pause:
+                    awaiting_resume_frame = now - start
+                print(f"{now - start:6.2f}s -> {'PAUSE' if pause else 'RESUME'}")
         if not second_checked and hello is not None and now - start > 1.0:
             second_checked = True
             p = check_second_client(args)
@@ -328,6 +349,13 @@ def probe(args) -> int:
                 elif msg.type == P.MsgType.PONG:
                     rtts_ms.append((P.monotonic_us() - P.unpack_u64(msg.payload)) / 1000)
                 elif msg.type == P.MsgType.FRAME:
+                    if pause_events and pause_events[-1][1] and t - pause_events[-1][0] > PAUSE_STOPS_WITHIN_S:
+                        frames_while_paused += 1
+                    if awaiting_resume_frame is not None:
+                        resume_waits.append(t - awaiting_resume_frame)
+                        if not msg.keyframe:
+                            problem("first FRAME after RESUME is not a keyframe")
+                        awaiting_resume_frame = None
                     pts, au = P.unpack_frame(msg.payload)
                     au = bytes(au)
                     if clock_offset_us is not None:
@@ -403,7 +431,7 @@ def probe(args) -> int:
         fps = (frames - 1) / span if span > 0 else 0.0
         print(f"frames: {frames} ({keyframes} keyframes), {fps:.1f} fps, "
               f"{nbytes * 8 / max(span, 1e-3) / 1e6:.1f} Mbps, longest keyframe gap {max_key_gap:.2f} s")
-        if max_key_gap > 2.5 and not args.slow:  # dropped while backed up
+        if max_key_gap > 2.5 and not args.slow and not args.pause:  # dropped while backed up / paused
             problem(f"keyframe gap {max_key_gap:.2f} s (expected at most 2 s)")
         if keyframes == 0:
             problem("no keyframe (sent KEYFRAME_REQ)")
@@ -454,6 +482,18 @@ def probe(args) -> int:
                 problem(f"CLIENT {m}: SPS went back to {stray[0]} after switching")
     else:
         print("frames: none")
+    if args.pause:
+        if hello is not None and hello.get("rev", 1) < 2:
+            problem(f"HELLO rev {hello.get('rev', 1)}: this phone cannot pause (PAUSE/RESUME need rev 2)")
+        print(f"pause cycles: {len(pause_events) // 2}; frames while paused: {frames_while_paused}; "
+              "RESUME -> keyframe: " + (", ".join(f"{w * 1000:.0f}" for w in resume_waits) + " ms"
+                                        if resume_waits else "none"))
+        if frames_while_paused:
+            problem(f"{frames_while_paused} FRAMEs more than {PAUSE_STOPS_WITHIN_S} s after PAUSE")
+        if len(resume_waits) < len(pause_events) // 2:
+            problem("no video after a RESUME")
+        if resume_waits and max(resume_waits) > RESUME_KEY_WITHIN_S:
+            problem(f"RESUME -> keyframe took {max(resume_waits) * 1000:.0f} ms (want < {RESUME_KEY_WITHIN_S * 1000:.0f})")
     if args.out:
         print(f"wrote {args.out} (from the first keyframe): ffplay {args.out}")
     if problems:
@@ -471,6 +511,7 @@ def main() -> int:
     ap.add_argument("--connect", metavar="tcp://HOST:PORT", help="TCP instead of USB")
     ap.add_argument("--matrix", metavar="bt601[,bt709...]",
                     help="send CLIENT with these colour matrices, spread over the run, and check the VUI")
+    ap.add_argument("--pause", type=int, default=0, metavar="N", help="N PAUSE/RESUME cycles over the run")
     ap.add_argument("--slow", type=float, metavar="MBPS", help="read at most this many Mbit/s (backpressure test)")
     args = ap.parse_args()
     try:

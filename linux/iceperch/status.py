@@ -170,7 +170,7 @@ def loopback_module_version() -> str | None:
 
 
 def build_snapshot(*, version: str, started_at: float, output, receiver, meter: RateMeter,
-                   target: str, label: str | None) -> dict:
+                   target: str, label: str | None, viewers: list[str] | None = None) -> dict:
     """Everything `iceperch status` shows. Called on the main loop."""
     s = receiver.stats
     now = time.monotonic()
@@ -199,6 +199,7 @@ def build_snapshot(*, version: str, started_at: float, output, receiver, meter: 
             "colorimetry": getattr(output, "colorimetry", None),
             "output_fps": r("output"),
             "module_version": loopback_module_version(),
+            "viewers": viewers or [],
         },
         "phone": {
             "state": s.state,
@@ -207,6 +208,9 @@ def build_snapshot(*, version: str, started_at: float, output, receiver, meter: 
             "connects": s.connects,
             "info": s.phone,
             "matrix": s.matrix,
+            "paused": s.paused,
+            "pauses": s.pauses,
+            "resume_ms": None if s.resume_ms is None else round(s.resume_ms),
             "rtt_ms": None if s.rtt_ms is None else round(s.rtt_ms, 2),
             "last_error": s.last_error,
             "waiting_reason": s.waiting_reason,
@@ -259,8 +263,11 @@ def format_status(st: dict) -> str:
             info.get("device"), f"{info['camera']} camera" if info.get("camera") else None,
             f"{info.get('width')}x{info.get('height')}@{info.get('fps')}" if info.get("width") else None) if x)
         lines.append(f"  phone    connected {_fmt_duration(ph['connected_s'])}: {what or '?'}")
-        lines.append(f"  stream   {_num(sm['mbps'])} Mbps, {_num(sm['fps_received'])} fps received, "
-                     f"{_num(sm['fps_decoded'])} decoded, round trip {_num(ph['rtt_ms'], unit=' ms')}")
+        if ph.get("paused"):
+            lines.append("  stream   paused: no app is using the camera (resumes when one opens it)")
+        else:
+            lines.append(f"  stream   {_num(sm['mbps'])} Mbps, {_num(sm['fps_received'])} fps received, "
+                         f"{_num(sm['fps_decoded'])} decoded, round trip {_num(ph['rtt_ms'], unit=' ms')}")
     else:
         why = ph.get("waiting_reason") or (f"last connection ended: {ph['last_error']}" if ph["last_error"]
                                            else "connecting")
@@ -268,6 +275,10 @@ def format_status(st: dict) -> str:
     convert = {"vapostproc": "colour on the GPU", "cpu": "colour on the CPU"}.get(cam.get("convert") or "", "")
     asked = {"bt601": "BT.601 asked of the phone", "bt709": "BT.709 asked of the phone"}.get(ph.get("matrix") or "", "")
     lines.append(f"  decoder  {decoder}" + "".join(f", {x}" for x in (convert, asked) if x))
+    used_by = ", ".join(cam.get("viewers") or [])
+    resume = ph.get("resume_ms")
+    lines.append(f"  viewers  {used_by or 'none'}"
+                 + (f"; last resume: video {resume} ms after the camera was opened" if resume is not None else ""))
     lines.append(f"  drops    {sm['dropped_waiting_for_keyframe']} frames waiting for a keyframe; "
                  f"{ph['connects']} connection{'s' if ph['connects'] != 1 else ''} since start")
     proc = st.get("process") or {}
@@ -289,6 +300,8 @@ def format_stats_line(st: dict) -> str:
     """The periodic `--stats` log line. Stream figures only while a phone is connected."""
     cam, ph, sm = st["camera"], st["phone"], st["stream"]
     parts = [f"mode={cam['mode']}", f"link={ph['state']}"]
+    if ph.get("paused"):
+        parts.append("paused")
     if ph["state"] == "connected":
         parts += [f"in={_num(sm['fps_received'])}fps", f"decoded={_num(sm['fps_decoded'])}fps"]
     parts.append(f"out={_num(cam['output_fps'])}fps")

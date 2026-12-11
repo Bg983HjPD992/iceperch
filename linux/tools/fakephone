@@ -11,10 +11,11 @@ Simulations:
   SIGUSR1            toggle "hot" mode: 1920x1080 <-> 1280x720 (FORMAT + IDR, like the phone's heat step-down)
   SIGUSR2            flip camera rear <-> front (different picture, FORMAT + IDR)
   --pattern NAME     videotestsrc pattern for both cameras (e.g. smpte75: 75% bars, no clipping, for colour checks)
-  --old              behave like a v1 phone: ignore CLIENT (keep sending BT.709)
+  --old              behave like a v1 phone: no "rev" in HELLO, ignore CLIENT, PAUSE and RESUME
 
 CLIENT {"matrix": "bt601"|"bt709"} switches the stream's colour matrix (and its SPS VUI) from the next IDR,
 like the phone: BT.601 is tagged as the phone tags it (matrix 601, SMPTE 170M primaries, BT.709 transfer).
+PAUSE stops FRAMEs (PINGs go on); RESUME starts them again with an IDR.
 """
 
 from __future__ import annotations
@@ -62,6 +63,7 @@ class Client:
         self.frames_sent = 0
         self.frames_dropped = 0
         self.rtt_us: int | None = None
+        self.paused = False  # PROTOCOL.md PAUSE/RESUME
 
     def start(self) -> None:
         sock_opts(self.sock)
@@ -77,7 +79,7 @@ class Client:
 
     def send_frame(self, data: bytes, keyframe: bool) -> None:
         with self.cond:
-            if self.closed:
+            if self.closed or self.paused:
                 return
             frames_queued = sum(1 for _, droppable in self.queue if droppable)
             # PROTOCOL.md: send queue above ~0.5 s of video -> drop non-IDR until drained, then send an IDR.
@@ -161,6 +163,17 @@ class Client:
                         log.info("CLIENT %s", info)
                         if info.get("matrix") in COLORIMETRY:
                             GLib.idle_add(self.phone.set_matrix, info["matrix"])
+                    elif msg.type in (P.MsgType.PAUSE, P.MsgType.RESUME) and not self.phone.args.old:
+                        pause = msg.type == P.MsgType.PAUSE
+                        log.info("%s", "PAUSE" if pause else "RESUME")
+                        if not pause and self.paused:
+                            self.phone.request_keyframe()  # first FRAME after RESUME is an IDR
+                        with self.cond:
+                            self.paused = pause
+                            if pause:  # anything still queued would arrive after the PAUSE took effect
+                                self.queue = collections.deque(q for q in self.queue if not q[1])
+                            else:
+                                self.dropping = True  # send nothing until the IDR
             except P.ProtocolError as e:
                 self.close(f"protocol error: {e}")
                 return
@@ -215,12 +228,15 @@ class FakePhone:
 
     def format_info(self) -> dict:
         w, h = self.last_caps or ((1280, 720) if self.hot else (self.width, self.height))
-        return {
+        info = {
             "proto": P.PROTO_VERSION, "app": "fakephone", "device": "fakephone",
             "camera": self.camera, "orientation": "landscape",
             "width": w, "height": h, "fps": self.fps, "codec": "h264",
             "bitrate": self.args.bitrate * 1000,
         }
+        if not self.args.old:
+            info["rev"] = P.PROTO_REV
+        return info
 
     # -- encoder output ---------------------------------------------------
     def _on_sample(self, appsink) -> Gst.FlowReturn:
@@ -374,7 +390,7 @@ def main() -> int:
     ap.add_argument("--stall-after", type=float, default=0.0, metavar="S")
     ap.add_argument("--exit-after", type=float, default=0.0, metavar="S")
     ap.add_argument("--pattern", help="videotestsrc pattern for both cameras (default: smpte rear, colors front)")
-    ap.add_argument("--old", action="store_true", help="act like a v1 phone (ignore CLIENT)")
+    ap.add_argument("--old", action="store_true", help="act like a v1 phone (no rev; ignore CLIENT, PAUSE, RESUME)")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,

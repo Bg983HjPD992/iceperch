@@ -59,7 +59,7 @@ class SoftwareAsksFor601(ClientBase):
         got = self.wait_colorimetry(PHONE_601, 3.0)
         self.assertEqual(got, PHONE_601, "stream never switched to BT.601\n" + p.log_text())
         self.assertEqual(self.receiver.stats.matrix, "bt601")
-        self.assertIn("CLIENT {'matrix': 'bt601'}", p.log_text())
+        self.assertIn("CLIENT {'matrix': 'bt601'", p.log_text())
         self.assertNotIn("FORMAT", p.log_text(), "a matrix change must not send FORMAT")
         time.sleep(1.0)
         recent = self.rec.between(time.monotonic() - 1.0, time.monotonic())
@@ -86,7 +86,7 @@ class GpuKeeps709(ClientBase):
         time.sleep(1.5)
         self.assertEqual(self.receiver.stats.matrix, "bt709")
         self.assertEqual(self.decoded_colorimetry(), BT709)
-        self.assertIn("CLIENT {'matrix': 'bt709'}", p.log_text())
+        self.assertIn("CLIENT {'matrix': 'bt709'", p.log_text())
 
     def test_va_failure_mid_run_switches_the_phone_to_601(self):
         """A VA decoder error switches the service to avdec_h264; the phone is asked for BT.601."""

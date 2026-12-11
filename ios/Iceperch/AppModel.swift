@@ -16,7 +16,7 @@ final class AppModel {
     private(set) var dimmed = false
     private(set) var cameraName = "rear"
     private(set) var hot = false
-    /// A laptop is connected and video is being sent. Shown even on the dimmed screen.
+    /// An app on the laptop is viewing: video is being sent (between RESUME and PAUSE). Shown even dimmed.
     private(set) var live = false
 
     let camera = CameraPipeline()
@@ -65,7 +65,9 @@ final class AppModel {
                     self?.hot = state.hot
                 }
             }
-            if server.hasClient { encoder.encode(pixels, pts: pts, forceKeyframe: changed) }
+            // Paused (no app on the laptop has the camera open): the camera keeps running, so RESUME is
+            // quick, but nothing is encoded. A change while paused still gets its IDR: RESUME asks for one.
+            if server.wantsVideo { encoder.encode(pixels, pts: pts, forceKeyframe: changed) }
         }
         thermalObserver = NotificationCenter.default.addObserver(
             forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main
@@ -189,14 +191,14 @@ final class AppModel {
     // MARK: status
 
     private func show(_ state: StreamServer.State) {
-        if case .connected = state { live = !cameraDenied } else { live = false }
+        if case .connected(_, let viewing) = state { live = viewing && !cameraDenied } else { live = false }
         guard !cameraDenied else { return }
         switch state {
         case .stopped, .waiting:
             status = "Waiting for laptop"
             detail = ""
-        case .connected(let rtt):
-            status = "Live via USB"
+        case .connected(let rtt, let viewing):
+            status = viewing ? "Live via USB" : "Connected via USB"
             detail = rtt.map { String(format: "round trip %.1f ms", $0) } ?? ""
             if hot { detail += detail.isEmpty ? "hot: 720p" : " · hot: 720p" }
         case .failed(let why):

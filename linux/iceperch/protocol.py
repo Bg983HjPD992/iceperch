@@ -16,7 +16,8 @@ HEADER = struct.Struct(">2sBBI")
 HEADER_SIZE = HEADER.size  # 8
 MAX_PAYLOAD = 16 * 1024 * 1024
 DEFAULT_PORT = 7341
-PROTO_VERSION = 1
+PROTO_VERSION = 1   # breaking changes only: a peer refuses any other value
+PROTO_REV = 2       # additions both sides can ignore: 2 = CLIENT "rev", PAUSE/RESUME
 
 FLAG_KEYFRAME = 0x01
 
@@ -29,6 +30,8 @@ class MsgType(IntEnum):
     FORMAT = 0x03
     KEYFRAME_REQ = 0x10
     CLIENT = 0x11
+    PAUSE = 0x12
+    RESUME = 0x13
     PING = 0x20
     PONG = 0x21
 

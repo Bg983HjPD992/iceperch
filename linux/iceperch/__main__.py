@@ -84,7 +84,10 @@ def cmd_run(args: argparse.Namespace) -> int:
     except Exception:
         server.stop()
         raise
-    receiver = Receiver(args.connect, output)
+    from .viewers import DeviceViewers, Viewers
+    viewers = DeviceViewers(device) if args.sink == "v4l2" else Viewers()  # fake sink: never pause
+    viewers.start()
+    receiver = Receiver(args.connect, output, viewers)
     receiver.start()
     server.start()
     meter = ST.RateMeter()
@@ -101,7 +104,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     def tick() -> bool:
         nonlocal ticks
         snap = ST.build_snapshot(version=__version__, started_at=started_at, output=output, receiver=receiver,
-                                 meter=meter, target=receiver.connector.describe(), label=label)
+                                 meter=meter, viewers=viewers.names(), target=receiver.connector.describe(), label=label)
         server.publish(snap)
         st = receiver.stats
         for note in policy.update(time.monotonic(), state=st.state, waiting_reason=st.waiting_reason,
@@ -127,6 +130,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     receiver.stop()
     output.stop()
     receiver.join(timeout=2)
+    viewers.stop()
     return exit_code
 
 

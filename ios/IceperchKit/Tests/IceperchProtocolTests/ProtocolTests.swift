@@ -42,7 +42,7 @@ import Testing
                               width: 1920, height: 1080, fps: 30, bitrate: 25_000_000)
         let obj = try #require(try JSONSerialization.jsonObject(with: info.jsonData()) as? [String: Any])
         #expect(Set(obj.keys) == ["proto", "app", "device", "camera", "orientation", "width", "height",
-                                  "fps", "codec", "bitrate"])
+                                  "fps", "codec", "bitrate", "rev"])
         #expect(obj["proto"] as? Int == 1)
         #expect(obj["codec"] as? String == "h264")
         #expect(obj["device"] as? String == "iPhone15,2")
@@ -117,6 +117,25 @@ import Testing
         let msg = try #require(try reader.next())
         #expect(msg.knownType == .client)
         #expect(try ClientInfo(json: msg.payload).matrix == .bt601)
+    }
+
+    @Test func revDefaultsToOne() throws {
+        #expect(try ClientInfo(json: Data(#"{"matrix":"bt601"}"#.utf8)).rev == 1)
+        #expect(try ClientInfo(json: Data(#"{"matrix":"bt601","rev":2}"#.utf8)).rev == 2)
+    }
+
+    @Test func pauseAndResumeTypes() throws {
+        var reader = MessageReader()
+        reader.feed(Data([0x50, 0x43, 0x12, 0, 0, 0, 0, 0, 0x50, 0x43, 0x13, 0, 0, 0, 0, 0]))
+        #expect(try reader.drain().map(\.knownType) == [.pause, .resume])
+    }
+
+    @Test func helloCarriesProtoOneAndRev() throws {
+        let info = FormatInfo(app: "0", device: "d", camera: "rear", orientation: "landscape",
+                              width: 1920, height: 1080, fps: 30, bitrate: 1)
+        let json = try #require(try JSONSerialization.jsonObject(with: info.jsonData()) as? [String: Any])
+        #expect(json["proto"] as? Int == 1)  // old laptops refuse anything but 1
+        #expect(json["rev"] as? Int == 2)
     }
 
     @Test func unknownFieldsAndValuesAreIgnored() throws {

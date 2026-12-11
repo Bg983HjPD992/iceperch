@@ -17,7 +17,9 @@ final class StreamServer: @unchecked Sendable {
     enum State: Equatable, Sendable {
         case stopped
         case waiting                 // listening, no laptop
-        case connected(rttMs: Double?)
+        /// `viewing`: an app on the laptop has the camera open (between RESUME and PAUSE). Always true with
+        /// a laptop that never pauses (older than rev 2): video is going out, so say so.
+        case connected(rttMs: Double?, viewing: Bool)
         case failed(String)          // listener could not start; retrying
     }
 
@@ -40,10 +42,18 @@ final class StreamServer: @unchecked Sendable {
     private var running = false
     private let connectedLock = NSLock()
     private var _hasClient = false
+    private var _paused = false
 
     /// Whether a laptop is connected; safe from any thread (the camera checks it per frame).
     var hasClient: Bool { connectedLock.withLock { _hasClient } }
-    private func setHasClient(_ value: Bool) { connectedLock.withLock { _hasClient = value } }
+    /// The laptop sent PAUSE: nobody is watching, encode nothing (the camera keeps running). Any thread.
+    var isPaused: Bool { connectedLock.withLock { _paused } }
+    /// Encode and send video: a laptop is connected and has not paused us.
+    var wantsVideo: Bool { connectedLock.withLock { _hasClient && !_paused } }
+    private func setHasClient(_ value: Bool) { connectedLock.withLock { _hasClient = value; _paused = false } }
+    private func setPaused(_ value: Bool) { connectedLock.withLock { _paused = value } }
+    private var viewing = true
+    private var rttMs: Double?
     private var state: State = .stopped {
         didSet { if state != oldValue { let s = state; onStateChange(s) } }
     }
@@ -154,7 +164,9 @@ final class StreamServer: @unchecked Sendable {
         log("laptop \(connection.endpoint) connected")
         let client = Client(connection: connection, queue: queue, server: self)
         self.client = client
-        state = .connected(rttMs: nil)
+        viewing = true
+        rttMs = nil
+        state = .connected(rttMs: nil, viewing: true)
         onClient(ClientInfo(matrix: .bt709))
         client.start(hello: Encode.json(.hello, formatInfo()))
         setHasClient(true)
@@ -173,7 +185,20 @@ final class StreamServer: @unchecked Sendable {
 
     fileprivate func clientRTT(_ which: Client, _ rttMs: Double) {
         guard which === client else { return }
-        state = .connected(rttMs: rttMs)
+        self.rttMs = rttMs
+        state = .connected(rttMs: rttMs, viewing: viewing)
+    }
+
+    /// PROTOCOL.md PAUSE/RESUME. RESUME starts again with a keyframe; the encoder session stays up while
+    /// paused, so the first frame goes out within a frame or two.
+    fileprivate func clientPause(_ which: Client, _ pause: Bool) {
+        guard which === client else { return }
+        let wasPaused = isPaused
+        setPaused(pause)
+        viewing = !pause
+        if pause != wasPaused { log(pause ? "PAUSE: nobody is watching; video stopped" : "RESUME: video on") }
+        if !pause { onKeyframeRequest() }
+        state = .connected(rttMs: rttMs, viewing: viewing)
     }
 
     fileprivate func clientWantsKeyframe() { onKeyframeRequest() }
@@ -315,6 +340,10 @@ private final class Client: @unchecked Sendable {
         switch message.knownType {
         case .keyframeRequest:
             server?.clientWantsKeyframe()
+        case .pause:
+            server?.clientPause(self, true)
+        case .resume:
+            server?.clientPause(self, false)
         case .client:
             do {
                 server?.clientInfo(self, try ClientInfo(json: message.payload))

@@ -9,7 +9,10 @@ public enum Wire {
     public static let headerSize = 8
     public static let maxPayload = 16 * 1024 * 1024
     public static let port: UInt16 = 7341
+    /// Breaking changes only: a laptop refuses any other value (PROTOCOL.md).
     public static let protoVersion = 1
+    /// Additions a peer may ignore: 2 = CLIENT "rev", PAUSE/RESUME.
+    public static let protoRev = 2
     public static let flagKeyframe: UInt8 = 0x01
 }
 
@@ -19,6 +22,8 @@ public enum MessageType: UInt8, Sendable {
     case format = 0x03
     case keyframeRequest = 0x10
     case client = 0x11
+    case pause = 0x12
+    case resume = 0x13
     case ping = 0x20
     case pong = 0x21
 }
@@ -144,6 +149,7 @@ public struct MessageReader: Sendable {
 /// HELLO and FORMAT payload. Field names are the JSON keys in PROTOCOL.md.
 public struct FormatInfo: Codable, Equatable, Sendable {
     public var proto: Int = Wire.protoVersion
+    public var rev: Int = Wire.protoRev
     public var app: String
     public var device: String
     public var camera: String        // "rear" | "front"
@@ -186,9 +192,12 @@ public enum ColourMatrix: String, Codable, Sendable {
 /// `matrix` value reads as nil (keep sending what we send).
 public struct ClientInfo: Equatable, Sendable {
     public var matrix: ColourMatrix?
+    /// The laptop's protocol revision; 1 if it did not say (it does not send PAUSE/RESUME).
+    public var rev: Int
 
-    public init(matrix: ColourMatrix? = nil) {
+    public init(matrix: ColourMatrix? = nil, rev: Int = 1) {
         self.matrix = matrix
+        self.rev = rev
     }
 
     public init(json: Data) throws {
@@ -196,6 +205,7 @@ public struct ClientInfo: Equatable, Sendable {
             throw ProtocolError.badJSON
         }
         matrix = (dict["matrix"] as? String).flatMap(ColourMatrix.init(rawValue:))
+        rev = (dict["rev"] as? NSNumber)?.intValue ?? 1
     }
 }
 

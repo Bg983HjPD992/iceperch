@@ -16,14 +16,18 @@ from urllib.parse import urlparse
 from . import protocol as P
 from . import usbmux
 from .pipeline import OutputPipeline
+from .viewers import Viewers
 
 log = logging.getLogger("iceperch.receiver")
 
 LIVENESS_S = 2.0          # PROTOCOL.md: no FRAME for 2 s -> link dead
+PAUSED_LIVENESS_S = 3.0   # while paused there are no FRAMEs: no message at all (PINGs are 1 s apart) -> dead
+PAUSE_AFTER_S = 10.0      # V2-PLAN M2.1: PAUSE once no app has had the camera open for this long
 PING_INTERVAL_S = 1.0     # laptop -> phone PING, for round-trip time (PROTOCOL.md: either side may PING)
 CONNECT_TIMEOUT_S = 1.0
 BACKOFF_S = (0.25, 0.5, 1.0)  # capped at 1 s so video is back within the 3 s milestone target
 RECV_SIZE = 256 * 1024
+RECV_TIMEOUT_S = 0.1      # loop period while nothing arrives (paused): how soon a RESUME goes out
 
 
 @dataclass
@@ -40,6 +44,9 @@ class Stats:
     last_error: str = ""           # why the last connection ended
     waiting_reason: str = ""       # why there is no connection right now ("" while connected)
     matrix: str | None = None      # what the last CLIENT asked the phone for ("bt709" / "bt601")
+    paused: bool | None = None     # True after PAUSE, False after RESUME; None: phone can't pause (rev < 2)
+    pauses: int = 0
+    resume_ms: float | None = None  # last: camera opened -> first keyframe from the phone
 
 
 class NoPhone(Exception):
@@ -124,10 +131,11 @@ def parse_target(target: str) -> TcpConnector | UsbmuxConnector:
 
 
 class Receiver(threading.Thread):
-    def __init__(self, target: str, output: OutputPipeline) -> None:
+    def __init__(self, target: str, output: OutputPipeline, viewers: Viewers | None = None) -> None:
         super().__init__(daemon=True, name="receiver")
         self.connector = parse_target(target)
         self.output = output
+        self.viewers = viewers or Viewers()  # default: no device to watch, never pause
         self.stats = Stats()
         self._stopping = threading.Event()
         self._sock: socket.socket | None = None
@@ -177,6 +185,7 @@ class Receiver(threading.Thread):
                 self.stats.state = "waiting"
                 self.stats.connected_at = None
                 self.stats.rtt_ms = None
+                self.stats.paused = None
             if not self._stopping.is_set():
                 self._stopping.wait(BACKOFF_S[0])
 
@@ -184,7 +193,7 @@ class Receiver(threading.Thread):
         self._sock = sock
         if sock.family in (socket.AF_INET, socket.AF_INET6):  # usbmux tunnels are Unix sockets
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        sock.settimeout(0.5)
+        sock.settimeout(RECV_TIMEOUT_S)
         reader = P.MessageReader()
 
         hello = self._await_hello(sock, reader)
@@ -197,6 +206,7 @@ class Receiver(threading.Thread):
         self.stats.phone = hello
         self.stats.connected_at = time.monotonic()
 
+        self._phone_rev = hello.get("rev", 1) if isinstance(hello.get("rev", 1), int) else 1
         branch = self.output.open_branch(hello)
         try:
             sock.sendall(P.pack(P.MsgType.KEYFRAME_REQ))
@@ -206,6 +216,11 @@ class Receiver(threading.Thread):
             branch.close()
             self.stats.matrix = None
 
+    def _want_paused(self) -> bool:
+        """V2-PLAN M2.1: paused once no app has had the camera open for PAUSE_AFTER_S. A phone that connects
+        while nobody has watched for that long (or ever since the service started) is paused straight away."""
+        return not self.viewers.viewing() and self.viewers.idle_s() >= PAUSE_AFTER_S
+
     def _send_client(self, sock: socket.socket) -> None:
         """CLIENT (PROTOCOL.md): after HELLO, and again whenever what we ask for changes (a VA failure
         switches to software decoding). An older phone skips it and keeps sending BT.709."""
@@ -213,7 +228,7 @@ class Receiver(threading.Thread):
         if matrix == self.stats.matrix:
             return
         log.info("asking the phone for %s colour", matrix.upper().replace("BT", "BT."))
-        sock.sendall(P.pack_json(P.MsgType.CLIENT, {"matrix": matrix}))
+        sock.sendall(P.pack_json(P.MsgType.CLIENT, {"matrix": matrix, "rev": P.PROTO_REV}))
         self.stats.matrix = matrix
 
     def _await_hello(self, sock: socket.socket, reader: P.MessageReader) -> dict:
@@ -228,24 +243,53 @@ class Receiver(threading.Thread):
         raise TimeoutError("no HELLO from phone")
 
     def _stream(self, sock: socket.socket, reader: P.MessageReader, branch) -> None:
-        last_frame = time.monotonic()
+        last_frame = last_heard = time.monotonic()
         next_ping = last_frame + PING_INTERVAL_S
         waiting_for_key = True
+        can_pause = self._phone_rev >= 2  # an older phone would skip PAUSE and keep streaming anyway
+        paused: bool | None = None
+        resumed_at: float | None = None
         while not self._stopping.is_set():
+            if can_pause and (want := self._want_paused()) != paused:
+                # PROTOCOL.md: the first PAUSE/RESUME goes right after CLIENT, so the phone knows from the
+                # start whether anyone is watching.
+                sock.sendall(P.pack(P.MsgType.PAUSE if want else P.MsgType.RESUME))
+                if paused is not None or want:
+                    log.info("%s the phone (%s)", "pausing" if want else "resuming",
+                             "no app has had the camera open for %.0f s" % PAUSE_AFTER_S if want
+                             else "opened by " + (", ".join(self.viewers.names()) or "an app"))
+                paused = self.stats.paused = want
+                branch.set_paused(want)
+                if want:
+                    self.stats.pauses += 1
+                else:
+                    # The phone restarts with an IDR; until then no FRAME is late.
+                    resumed_at = last_frame = time.monotonic()
+                    waiting_for_key = True
             if time.monotonic() >= next_ping:
                 sock.sendall(P.pack_ping())
                 next_ping = time.monotonic() + PING_INTERVAL_S
                 self._send_client(sock)  # once a second is soon enough: the phone switches at its next IDR
             got = self._recv(sock, reader)
+            if got:
+                last_heard = time.monotonic()
             for msg in reader if got else ():
                 if msg.type == P.MsgType.FRAME:
                     last_frame = time.monotonic()
+                    if paused:
+                        continue  # sent before the phone saw PAUSE
                     _pts_us, au = P.unpack_frame(msg.payload)
                     if waiting_for_key:
                         if not msg.keyframe:
                             self.stats.gated_frames += 1
                             continue
                         waiting_for_key = False
+                        if resumed_at is not None:
+                            opened = self.viewers.opened_at() or resumed_at
+                            self.stats.resume_ms = (last_frame - opened) * 1000
+                            log.info("phone resumed: first keyframe %.0f ms after the camera was opened "
+                                     "(%.0f ms after RESUME)", self.stats.resume_ms, (last_frame - resumed_at) * 1000)
+                            resumed_at = None
                     self.stats.frames += 1
                     self.stats.keyframes += msg.keyframe
                     self.stats.bytes += len(au)
@@ -264,7 +308,10 @@ class Receiver(threading.Thread):
                 elif msg.type == P.MsgType.HELLO:
                     raise P.ProtocolError("unexpected second HELLO")
                 # Unknown types: already read and discarded by the reader (PROTOCOL.md).
-            if time.monotonic() - last_frame >= LIVENESS_S:
+            if paused:
+                if time.monotonic() - last_heard >= PAUSED_LIVENESS_S:
+                    raise TimeoutError(f"paused phone silent for {PAUSED_LIVENESS_S:.0f} s")
+            elif time.monotonic() - last_frame >= LIVENESS_S:
                 raise TimeoutError(f"no FRAME for {LIVENESS_S:.0f} s")
 
     def _recv(self, sock: socket.socket, reader: P.MessageReader) -> bool:

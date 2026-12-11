@@ -140,6 +140,7 @@ class LiveBranch:
         self.frames_in = 0
         self.frames_out = 0
         self.closed = False   # the connection feeding this branch has ended
+        self.paused = False   # the phone is paused (PROTOCOL.md PAUSE): no frames, but keep the decoder
         self.removed = False  # the branch has been taken out of the pipeline
         self.retire_reason = ""
 
@@ -181,6 +182,14 @@ class LiveBranch:
         self.frames_in += 1
         ret = self.appsrc.emit("push-buffer", buf)
         return ret == Gst.FlowReturn.OK and not self.removed
+
+    def set_paused(self, paused: bool) -> None:
+        """While paused the branch is never retired for lack of frames. On resume the timeouts start over,
+        so a phone that never sends again is still caught (by the receiver's liveness, and here)."""
+        if not paused:
+            self.first_push_at = None
+            self.last_frame_at = None
+        self.paused = paused
 
     def close(self) -> None:
         """The connection ended. The lane keeps showing the last frame for HOLD_S; the bin goes now."""
@@ -484,6 +493,8 @@ class OutputPipeline:
         for b in list(self.branches):
             if b.closed:
                 self._retire(b, "connection closed")
+            elif b.paused:
+                continue
             elif b.last_frame_at is not None and now - b.last_frame_at >= HOLD_S:
                 self._retire(b, "no decoded frames for 2 s")
             elif b.last_frame_at is None and b.first_push_at is not None \

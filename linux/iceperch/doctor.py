@@ -367,7 +367,11 @@ def run_checks(env: Env) -> list[Check]:
                 info.get("device"), f"{info['camera']} camera" if info.get("camera") else None,
                 f"{info.get('width')}x{info.get('height')}@{info.get('fps')}" if info.get("width") else None,
                 f"app {info['app']}" if info.get("app") else None) if x)
-            add(Check(OK, f"the Iceperch app is streaming ({what or 'details unknown'})"))
+            if phone.get("paused"):
+                add(Check(OK, f"the Iceperch app is connected and paused, because no app is using the camera; "
+                              f"it resumes when one opens it ({what or 'details unknown'})"))
+            else:
+                add(Check(OK, f"the Iceperch app is streaming ({what or 'details unknown'})"))
         else:
             why = phone.get("waiting_reason") or "connecting"
             if "not open" in why:
@@ -391,10 +395,10 @@ def run_checks(env: Env) -> list[Check]:
             add(Check(WARN, f"the camera is getting {fps:.1f} frames/s (should be 30).",
                       ["close other heavy apps; if it stays low: systemctl --user restart iceperch, and report it"]))
         else:
-            shows = {"live": "live video", "held": "the last frame (phone just went away)",
+            shows = {"live": "live video", "held": "the last frame (phone just went away or paused)",
                      "placeholder": "the placeholder (no phone video)"}.get(mode, mode)
             add(Check(OK, f"camera output {fps:.0f} frames/s, showing {shows}"))
-        if connected:
+        if connected and not phone.get("paused"):
             rx = sm.get("fps_received")
             if rx is not None and rx < 15:
                 add(Check(WARN, f"the phone is sending only {rx:.1f} frames/s.",
