@@ -3,7 +3,7 @@
 # once paired, on the same Wi-Fi (e.g. plugged into the Linux laptop for testing).
 #   ios/run.sh            build + install + launch
 #   ios/run.sh build      build only
-# Signing: free Apple ID personal team. The team id is kept out of the repo, in ios/.team
+# Signing: the paid Apple Developer team. The team id is kept out of the repo, in ios/.team
 # (one line, e.g. AB12CD34EF). Find it with: security find-identity -v -p codesigning (the "(XXXXXXXXXX)").
 set -eu
 cd "$(dirname "$0")"
