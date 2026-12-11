@@ -49,7 +49,7 @@ tap-to-flip.
    (Settings → SSH Keys). Check `ssh -T git@<forgejo-host>`.
 4. Clone and set the commit identity (never the personal email):
    ```
-   git clone ssh://git@<forgejo-host>/seamas/phonecam.git ~/phonecam
+   git clone ssh://git@<forgejo-host>/seamas/iceperch.git ~/phonecam
    cd ~/phonecam
    git config user.name seamas
    git config user.email 74572050+Bg983HjPD992@users.noreply.github.com
