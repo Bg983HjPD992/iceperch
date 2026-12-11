@@ -27,6 +27,7 @@ MIN_INTERVAL_S = {"connected": 60.0, "disconnected": 60.0, "hot": 600.0, "open-a
 CLICK_WAIT_S = 3600.0  # how long a shown notification can still be clicked
 
 
+CLICK_HINT = "Click for more information."
 HELP_URL = "https://iceperch.com/support/"
 HELP_ANCHOR = {"open-app": "app-not-open", "connected": "connected", "disconnected": "disconnected", "hot": "hot"}
 
@@ -118,10 +119,9 @@ class Notifier:
             return
         # "default" is the action a click on the notification itself triggers; with an action, notify-send
         # waits until the notification is clicked or closed and prints the action's name.
+        body = (note.body + "\n" if note.body else "") + CLICK_HINT
         argv = [self.command, "--app-name=Iceperch", "--icon=camera-web", "--action=default=More information",
-                note.summary]
-        if note.body:
-            argv.append(note.body)
+                note.summary, body]
         threading.Thread(target=self._run, args=(argv, note.help_url), daemon=True, name="notify").start()
 
     def _run(self, argv: list[str], url: str) -> None:

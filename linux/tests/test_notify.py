@@ -135,12 +135,12 @@ class ServiceNotificationsTest(unittest.TestCase):
             return ""
 
     def test_plug_in_open_app_connect_unplug(self):
-        self.start_service(self.script(f'shift 3; echo "$*" >> {self.record}'))
+        self.start_service(self.script(f'shift 3; echo "$*" | tr "\\n" " " >> {self.record}; echo >> {self.record}'))
         self.mux.attach(1, None)  # plugged in, app closed
         self.assertTrue(wait_for(lambda: "not open" in self.waiting_reason()))
         self.assertFalse(wait_for(lambda: self.notes(), timeout=3.0))  # not before ~5 s
         self.assertTrue(wait_for(lambda: self.notes(), timeout=6.0))
-        self.assertEqual(self.notes(), ["iPhone connected Open Iceperch on it to start the camera."])
+        self.assertEqual(self.notes(), ["iPhone connected Open Iceperch on it to start the camera. Click for more information. "])
         time.sleep(4)
         self.assertEqual(len(self.notes()), 1)  # once per plug-in
 
@@ -150,13 +150,13 @@ class ServiceNotificationsTest(unittest.TestCase):
         self.mux.detach(1)
         self.mux.attach(1, port)  # same phone, plugged in again with the app open
         self.assertTrue(wait_for(lambda: len(self.notes()) == 2))
-        self.assertEqual(self.notes()[1], "iPhone camera is on fakephone, rear camera")
+        self.assertEqual(self.notes()[1], "iPhone camera is on fakephone, rear camera Click for more information. ")
         phone.signal(signal.SIGUSR1)  # fakephone drops to 720p, as a hot phone does
         self.assertTrue(wait_for(lambda: len(self.notes()) == 3))
         self.assertTrue(self.notes()[2].startswith("iPhone is hot Sending 720p"))
         self.mux.detach(1)
         self.assertTrue(wait_for(lambda: len(self.notes()) == 4))
-        self.assertEqual(self.notes()[3], "iPhone disconnected Video apps see a placeholder until it is back.")
+        self.assertEqual(self.notes()[3], "iPhone disconnected Video apps see a placeholder until it is back. Click for more information. ")
 
         self.mux.attach(2, None)  # a new plug-in, app closed: told again
         self.assertTrue(wait_for(lambda: len(self.notes()) == 5, timeout=10))
