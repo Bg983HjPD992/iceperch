@@ -108,3 +108,25 @@ import Testing
         #expect(throws: ProtocolError.payloadTooShort) { try Decode.u64(Data([1, 2, 3])) }
     }
 }
+
+@Suite struct ClientTests {
+    /// The bytes linux/iceperch/receiver.py sends: pack_json(CLIENT, {"matrix": ...}).
+    @Test func parsesLaptopClient() throws {
+        var reader = MessageReader()
+        reader.feed(Data([0x50, 0x43, 0x11, 0x00, 0, 0, 0, 19]) + Data(#"{"matrix":"bt601"}"#.utf8) + Data(" ".utf8))
+        let msg = try #require(try reader.next())
+        #expect(msg.knownType == .client)
+        #expect(try ClientInfo(json: msg.payload).matrix == .bt601)
+    }
+
+    @Test func unknownFieldsAndValuesAreIgnored() throws {
+        #expect(try ClientInfo(json: Data(#"{"matrix":"bt709","future":[1]}"#.utf8)).matrix == .bt709)
+        #expect(try ClientInfo(json: Data(#"{"matrix":"bt2020"}"#.utf8)).matrix == nil)
+        #expect(try ClientInfo(json: Data("{}".utf8)).matrix == nil)
+    }
+
+    @Test func nonObjectIsAnError() {
+        #expect(throws: ProtocolError.badJSON) { try ClientInfo(json: Data("[1]".utf8)) }
+        #expect(throws: ProtocolError.badJSON) { try ClientInfo(json: Data("{nope".utf8)) }
+    }
+}

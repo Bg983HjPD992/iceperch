@@ -25,6 +25,7 @@ from .support import LoopThread
 RED_709 = (63, 102, 240)   # R'G'B' 255,0,0 in BT.709 limited range: what an unconverted stream would give
 RED_601 = (81, 90, 240)    # the same red in BT.601 limited range: what the device must get
 TOLERANCE = 3
+PHONE_601 = "2:4:5:4"  # GStreamer range:matrix:transfer:primaries for the phone's 601 stream
 
 
 def encode_solid_red(colorimetry: str, frames: int = 20) -> list[tuple[bytes, bool]]:
@@ -100,6 +101,17 @@ class ColourTest(unittest.TestCase):
 
     def test_software_decoder_gpu_convert_passes_bt601_stream(self):
         self.check_decoder("avdec_h264", "bt601", gpu_convert=True)
+
+    # The phone's BT.601 after CLIENT (PROTOCOL.md): SPS VUI 6/1/6 (SMPTE 170M primaries, BT.709 transfer,
+    # BT.601 matrix). Not BT.709 primaries with a 601 matrix: vapostproc gets that one wrong (99,78,241).
+    def test_va_path_passes_phone_bt601_stream(self):
+        self.check_decoder("vah264dec", PHONE_601, gpu_convert=True)
+
+    def test_software_decoder_gpu_convert_passes_phone_bt601_stream(self):
+        self.check_decoder("avdec_h264", PHONE_601, gpu_convert=True)  # after a VA failure
+
+    def test_software_path_passes_phone_bt601_stream(self):
+        self.check_decoder("avdec_h264", PHONE_601, gpu_convert=False)
 
     # CPU conversion in the branch: the configuration without vapostproc.
     def test_software_path_converts_bt709_stream(self):

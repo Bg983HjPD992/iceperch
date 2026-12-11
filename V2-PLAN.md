@@ -160,6 +160,14 @@ v1 assumes Ubuntu 24.04, Intel graphics and v4l2loopback 0.15.3. That covers one
     `bt601` and stays under ~30% of a core live; a VA-to-software fallback mid-run switches the phone at the
     next IDR with no visible colour shift in Firefox (colour patches within 2 units, as in v1); phoneprobe
     on the Mac checks the VUI after sending `CLIENT`.
+  - *Status 2026-12-11: done* (PROTOCOL.md CLIENT, type 0x11). The laptop asks for `bt601` unless both
+    decoding and the colour step run on the GPU (vah264dec + vapostproc). The phone tags its 601 as VUI 6/1/6
+    (SMPTE 170M primaries): vapostproc gets a 601 matrix with BT.709 primaries wrong. Real phone: the VUI
+    switches 0.07–0.08 s after each CLIENT; Firefox shows 75% bars within 2 units of the laptop-converted
+    stream, no visible shift on switching; skin tones fine (user). **CPU target missed, accepted:** with the
+    phone's 25 Mbps stream, software decoding alone costs ~50% of a core (601: 50–53%, 709: 59–62%); the ~30%
+    figure came from fakephone's 8 Mbps. The owner puts image quality first, so no bitrate cut for software
+    decoding.
 - **v4l2loopback:** handle 0.12 (Debian, older Ubuntu, Mint), 0.13+ and the module missing entirely, with a
   clear message in each case. Never break another app's loopback device.
 - **usbmuxd:** check it is installed and running from udev on Fedora and Arch as well as Ubuntu.

@@ -19,7 +19,8 @@ The laptop service is the client from `PROTOCOL.md`, running as a systemd user s
 - It decodes with VA-API (`h264parse ! vah264dec`). It needs Annex B, **SPS+PPS before every IDR**, and no
   B-frames. A 1280×720 stream after a FORMAT is scaled up on the laptop; the camera apps never notice.
 - **Colour:** send standard **BT.709, video (limited) range**, tagged as such in the SPS VUI. The laptop converts
-  to BT.601 for Firefox itself. Don't "fix" colour on the phone.
+  to BT.601 for Firefox itself. From v2 (PROTOCOL.md CLIENT) a laptop that decodes in software asks for
+  BT.601 instead; only then does the phone convert (VideoEncoder, VUI 6/1/6). Otherwise don't "fix" colour on the phone.
 - `HELLO`/`FORMAT` fields are merged and shown by `iceperch status` (device, camera, size, fps).
 
 `linux/tools/fakephone` is a reference phone in ~250 lines of Python. It's the quickest way to see exactly
@@ -49,6 +50,7 @@ which bytes go out and in what order (HELLO first, FORMAT before the IDR that fo
 | 5 | Orientation: landscape = 1080p full frame; portrait = 4K capture, centre 16:9 crop, scaled to 1920×1080. FORMAT + IDR on change. Tap preview = flip front/rear (remembered). Dim to black overlay after 10 s, tap wakes. Status line: "Waiting for laptop" / "Live via USB" | on Linux: rotate the phone and flip the camera while Firefox is open; the camera never drops || built 2026-12-09. Checked over SSH: portrait (4K, centre crop, scaled) upright and sharp; front camera; HELLO/FORMAT carry camera + orientation; 30 fps, no problems. 2026-12-09, by hand (user): rotation, tap to flip and dimming all work |
 | 6 | Backpressure: send queue > ~0.5 s of video → drop non-IDR frames until drained, then IDR | phoneprobe with a deliberately slow reader || done 2026-12-09: `phoneprobe --slow 4` (4 Mbit/s reader): lag bounded at ~1.2–1.5 s median over 40 s (without it: grew to 15 s in 25 s). Normal: frame age 60 ms capture → laptop |
 | 7 | Milestone 3 image quality: face-driven AE/AF, automatic video HDR, low light down to 24 fps (no gain boost), thermal "serious" → 720p + lower bitrate + FORMAT, recover when cool | SPEC.md milestone 3 tests || built 2026-12-09. Heat step-down checked with the test cycle against the real service: FORMAT 1280×720 @ 8 Mbps ↔ 1920×1080 @ 25 Mbps, IDR each time, virtual camera 30 fps out throughout. Overnight 2026-12-08/09: ~2 h streaming on the laptop's charger (cool room) with 15 reconnects, no thermal step-down. Pending, by hand: one-lamp room; backlit face (no bright window available yet) |
+| 8 | v2 CLIENT (V2-PLAN M1): `{"matrix": "bt601"}` → `VideoEncoder` converts on the GPU (`VTPixelTransferSession`, matrix only) and rebuilds the session tagged 6/1/6, so the switch starts with an IDR; each connection starts at BT.709 | `swift test` (CLIENT parsing); `phoneprobe --matrix bt601,bt709,bt601` | done 2026-12-11: VUI switched 0.07–0.08 s after each CLIENT, 30 fps, no problems; with the old laptop service it stays 709 and goes live as before |
 
 ## Building (step 1 notes)
 

@@ -31,6 +31,14 @@ class FramingTest(unittest.TestCase):
         (msg,) = list(r)
         self.assertEqual(P.parse_json(msg.payload), info)
 
+    def test_laptop_to_phone_types(self):
+        self.assertEqual(P.MsgType.KEYFRAME_REQ, 0x10)
+        self.assertEqual(P.MsgType.CLIENT, 0x11)
+        r = P.MessageReader()
+        r.feed(P.pack_json(P.MsgType.CLIENT, {"matrix": "bt601"}))
+        (msg,) = list(r)
+        self.assertEqual((msg.type, P.parse_json(msg.payload)), (P.MsgType.CLIENT, {"matrix": "bt601"}))
+
     def test_byte_at_a_time_reassembly(self):
         wire = P.pack_ping(42) + P.pack(P.MsgType.KEYFRAME_REQ) + P.pack_frame(7, b"\x00\x00\x01\x09", False)
         r = P.MessageReader()

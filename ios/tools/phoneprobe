@@ -9,6 +9,8 @@ system usbmuxd, using the Linux service's own stdlib modules (linux/iceperch/pro
   phoneprobe --second-client     also check that a second connection is refused while the first is open
   phoneprobe --slow 3 -t 20      read at only 3 Mbit/s: the phone must drop frames, not let lag grow
   phoneprobe --connect tcp://127.0.0.1:7341   probe a TCP address instead (e.g. linux/tools/fakephone)
+  phoneprobe --matrix bt601,bt709 -t 10       send CLIENT after HELLO, then the next value half-way; check
+                                 each switch reaches the SPS VUI at an IDR within 1 s and sticks
 
 Like the laptop it sends KEYFRAME_REQ after HELLO, PINGs every 1 s and answers PINGs with PONG.
 Exit status 0 = no protocol problems found, 1 = problems (listed), 2 = could not connect.
@@ -29,6 +31,9 @@ from iceperch import protocol as P  # noqa: E402
 from iceperch import usbmux  # noqa: E402
 
 NAL_NAMES = {1: "slice", 5: "IDR", 6: "SEI", 7: "SPS", 8: "PPS", 9: "AUD"}
+# SPS VUI (primaries, transfer, matrix) per CLIENT matrix (PROTOCOL.md). 601 may be written as matrix 5 or 6.
+VUI_TAGS = {"bt709": {(1, 1, 1)}, "bt601": {(6, 1, 6), (6, 1, 5)}}
+SWITCH_WITHIN_S = 1.0
 
 
 def nal_types(au: bytes) -> list[int]:
@@ -247,6 +252,12 @@ def probe(args) -> int:
     read_budget_t = time.monotonic()
     sps_info: dict | None = None
     slice_counts: dict[str, int] = {}
+    matrices = args.matrix.split(",") if args.matrix else []
+    for m in matrices:
+        if m not in VUI_TAGS:
+            raise SystemExit_(2, f"--matrix: unknown value {m!r} (bt709 or bt601)")
+    clients_sent: list[tuple[float, str]] = []  # (t, matrix)
+    vui_seen: list[tuple[float, tuple]] = []     # (t, (primaries, transfer, matrix)) of every SPS
 
     def problem(msg: str) -> None:
         if msg not in problems:
@@ -258,6 +269,12 @@ def probe(args) -> int:
         if hello is not None and now - last_ping_sent >= 1.0:
             sock.sendall(P.pack_ping())
             last_ping_sent = now
+        if hello is not None and len(clients_sent) < len(matrices):
+            k = len(clients_sent)
+            if k == 0 or now - start >= k * args.seconds / len(matrices):
+                sock.sendall(P.pack_json(P.MsgType.CLIENT, {"matrix": matrices[k]}))
+                clients_sent.append((now - start, matrices[k]))
+                print(f"{now - start:6.2f}s -> CLIENT {{\"matrix\": \"{matrices[k]}\"}}")
         if not second_checked and hello is not None and now - start > 1.0:
             second_checked = True
             p = check_second_client(args)
@@ -325,8 +342,15 @@ def probe(args) -> int:
                     for nal in split_nals(au):
                         t5 = nal[0] & 0x1F if nal else 0
                         try:
-                            if t5 == 7 and sps_info is None:
-                                sps_info = parse_sps(nal)
+                            if t5 == 7:
+                                info = parse_sps(nal)
+                                if sps_info is None:
+                                    sps_info = info
+                                if "error" not in info:
+                                    tags = (info.get("primaries"), info.get("transfer"), info.get("matrix"))
+                                    if not vui_seen or vui_seen[-1][1] != tags:
+                                        print(f"{t:6.2f}s SPS VUI primaries/transfer/matrix {tags[0]}/{tags[1]}/{tags[2]}")
+                                    vui_seen.append((t, tags))
                             elif t5 in (1, 5):
                                 st = slice_type(nal)
                                 slice_counts[st] = slice_counts.get(st, 0) + 1
@@ -408,12 +432,26 @@ def probe(args) -> int:
                   f"{sps_info.get('matrix')} (1/1/1 = BT.709)")
             if "error" in sps_info:
                 problem(f"SPS: {sps_info['error']}")
-            elif (sps_info.get("primaries"), sps_info.get("transfer"), sps_info.get("matrix")) != (1, 1, 1):
-                problem("SPS VUI colour is not tagged BT.709 (1/1/1)")
+            elif not matrices and (sps_info.get("primaries"), sps_info.get("transfer"), sps_info.get("matrix")) != (1, 1, 1):
+                problem("SPS VUI colour is not tagged BT.709 (1/1/1) (no CLIENT sent)")
             elif sps_info.get("full_range") != 0:
                 problem("SPS VUI is not video (limited) range")
             if hello and (sps_info.get("width"), sps_info.get("height")) != (hello.get("width"), hello.get("height")):
                 problem(f"SPS size {sps_info.get('width')}x{sps_info.get('height')} differs from HELLO")
+        for i, (t_sent, m) in enumerate(clients_sent):
+            t_next = clients_sent[i + 1][0] if i + 1 < len(clients_sent) else float("inf")
+            want = VUI_TAGS[m]
+            after = [(t, tags) for t, tags in vui_seen if t_sent <= t < t_next]
+            first_ok = next((t for t, tags in after if tags in want), None)
+            if first_ok is None:
+                problem(f"CLIENT {m} at {t_sent:.2f}s: no SPS tagged {sorted(want)} before the next change")
+                continue
+            print(f"CLIENT {m}: SPS VUI switched {first_ok - t_sent:.2f} s after it")
+            if first_ok - t_sent > SWITCH_WITHIN_S:
+                problem(f"CLIENT {m}: VUI switched only after {first_ok - t_sent:.2f} s (want < {SWITCH_WITHIN_S} s)")
+            stray = [tags for t, tags in after if t > first_ok and tags not in want]
+            if stray:
+                problem(f"CLIENT {m}: SPS went back to {stray[0]} after switching")
     else:
         print("frames: none")
     if args.out:
@@ -431,6 +469,8 @@ def main() -> int:
     ap.add_argument("-o", "--out", help="write the H.264 stream (Annex B) here")
     ap.add_argument("--second-client", action="store_true", help="check a second connection is refused")
     ap.add_argument("--connect", metavar="tcp://HOST:PORT", help="TCP instead of USB")
+    ap.add_argument("--matrix", metavar="bt601[,bt709...]",
+                    help="send CLIENT with these colour matrices, spread over the run, and check the VUI")
     ap.add_argument("--slow", type=float, metavar="MBPS", help="read at most this many Mbit/s (backpressure test)")
     args = ap.parse_args()
     try:

@@ -10,6 +10,11 @@ Simulations:
   --exit-after S     exit the whole process after S seconds
   SIGUSR1            toggle "hot" mode: 1920x1080 <-> 1280x720 (FORMAT + IDR, like the phone's heat step-down)
   SIGUSR2            flip camera rear <-> front (different picture, FORMAT + IDR)
+  --pattern NAME     videotestsrc pattern for both cameras (e.g. smpte75: 75% bars, no clipping, for colour checks)
+  --old              behave like a v1 phone: ignore CLIENT (keep sending BT.709)
+
+CLIENT {"matrix": "bt601"|"bt709"} switches the stream's colour matrix (and its SPS VUI) from the next IDR,
+like the phone: BT.601 is tagged as the phone tags it (matrix 601, SMPTE 170M primaries, BT.709 transfer).
 """
 
 from __future__ import annotations
@@ -37,6 +42,9 @@ from iceperch import protocol as P  # noqa: E402
 log = logging.getLogger("fakephone")
 
 PATTERNS = {"rear": "smpte", "front": "colors"}  # both cheap to generate at 1080p
+# GStreamer colorimetry (range:matrix:transfer:primaries) per CLIENT matrix: the phone's 601 is SPS VUI 6/1/6
+# (SMPTE 170M primaries, BT.709 transfer, BT.601 matrix). vapostproc mishandles 601 with BT.709 primaries.
+COLORIMETRY = {"bt709": "bt709", "bt601": "2:4:5:4"}
 
 
 class Client:
@@ -148,6 +156,11 @@ class Client:
                         self.send_control(P.pack(P.MsgType.PONG, msg.payload))
                     elif msg.type == P.MsgType.PONG:
                         self.rtt_us = P.monotonic_us() - P.unpack_u64(msg.payload)
+                    elif msg.type == P.MsgType.CLIENT and not self.phone.args.old:
+                        info = P.parse_json(msg.payload)
+                        log.info("CLIENT %s", info)
+                        if info.get("matrix") in COLORIMETRY:
+                            GLib.idle_add(self.phone.set_matrix, info["matrix"])
             except P.ProtocolError as e:
                 self.close(f"protocol error: {e}")
                 return
@@ -160,6 +173,7 @@ class FakePhone:
         self.width, self.height = args.size
         self.hot = False
         self.camera = args.camera
+        self.matrix = "bt709"
         self.client: Client | None = None
         self.lock = threading.Lock()
         self.format_pending = False  # send FORMAT before the next keyframe
@@ -167,7 +181,7 @@ class FakePhone:
         self.loop = GLib.MainLoop()
 
         self.pipeline = Gst.parse_launch(
-            f"videotestsrc name=src is-live=true pattern={PATTERNS[self.camera]} "
+            f"videotestsrc name=src is-live=true pattern={self._pattern()} "
             f"! capsfilter name=caps caps={self._raw_caps()} "
             f"! timeoverlay name=overlay halignment=left valignment=top font-desc=\"Sans 32\" "
             f"text=\"{self._label()}\" "
@@ -189,7 +203,11 @@ class FakePhone:
 
     def _raw_caps(self) -> str:
         w, h = (1280, 720) if self.hot else (self.width, self.height)
-        return f"video/x-raw,format=I420,width={w},height={h},framerate={self.fps}/1"
+        return (f"video/x-raw,format=I420,width={w},height={h},framerate={self.fps}/1,"
+                f"colorimetry={COLORIMETRY[self.matrix]}")
+
+    def _pattern(self) -> str:
+        return self.args.pattern or PATTERNS[self.camera]
 
     def _label(self) -> str:
         w, h = (1280, 720) if self.hot else (self.width, self.height)
@@ -255,10 +273,19 @@ class FakePhone:
         self.request_keyframe()
         return GLib.SOURCE_CONTINUE
 
+    def set_matrix(self, matrix: str) -> bool:
+        """CLIENT: new caps make x264enc start over with an IDR whose SPS carries the new VUI. No FORMAT."""
+        if matrix != self.matrix:
+            self.matrix = matrix
+            log.info("colour matrix -> %s (%s)", matrix, self._raw_caps())
+            self.capsfilter.set_property("caps", Gst.Caps.from_string(self._raw_caps()))
+            self.request_keyframe()
+        return GLib.SOURCE_REMOVE
+
     def flip_camera(self) -> bool:
         self.camera = "front" if self.camera == "rear" else "rear"
         log.info("camera -> %s", self.camera)
-        Gst.util_set_object_arg(self.src, "pattern", PATTERNS[self.camera])
+        Gst.util_set_object_arg(self.src, "pattern", self._pattern())
         self.overlay.set_property("text", self._label())
         with self.lock:
             self.format_pending = True
@@ -346,6 +373,8 @@ def main() -> int:
     ap.add_argument("--drop-after", type=float, default=0.0, metavar="S")
     ap.add_argument("--stall-after", type=float, default=0.0, metavar="S")
     ap.add_argument("--exit-after", type=float, default=0.0, metavar="S")
+    ap.add_argument("--pattern", help="videotestsrc pattern for both cameras (default: smpte rear, colors front)")
+    ap.add_argument("--old", action="store_true", help="act like a v1 phone (ignore CLIENT)")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,

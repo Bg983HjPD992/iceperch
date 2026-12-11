@@ -39,6 +39,7 @@ class Stats:
     connected_at: float | None = None
     last_error: str = ""           # why the last connection ended
     waiting_reason: str = ""       # why there is no connection right now ("" while connected)
+    matrix: str | None = None      # what the last CLIENT asked the phone for ("bt709" / "bt601")
 
 
 class NoPhone(Exception):
@@ -199,9 +200,21 @@ class Receiver(threading.Thread):
         branch = self.output.open_branch(hello)
         try:
             sock.sendall(P.pack(P.MsgType.KEYFRAME_REQ))
+            self._send_client(sock)
             self._stream(sock, reader, branch)
         finally:
             branch.close()
+            self.stats.matrix = None
+
+    def _send_client(self, sock: socket.socket) -> None:
+        """CLIENT (PROTOCOL.md): after HELLO, and again whenever what we ask for changes (a VA failure
+        switches to software decoding). An older phone skips it and keeps sending BT.709."""
+        matrix = self.output.phone_matrix()
+        if matrix == self.stats.matrix:
+            return
+        log.info("asking the phone for %s colour", matrix.upper().replace("BT", "BT."))
+        sock.sendall(P.pack_json(P.MsgType.CLIENT, {"matrix": matrix}))
+        self.stats.matrix = matrix
 
     def _await_hello(self, sock: socket.socket, reader: P.MessageReader) -> dict:
         deadline = time.monotonic() + LIVENESS_S
@@ -222,6 +235,7 @@ class Receiver(threading.Thread):
             if time.monotonic() >= next_ping:
                 sock.sendall(P.pack_ping())
                 next_ping = time.monotonic() + PING_INTERVAL_S
+                self._send_client(sock)  # once a second is soon enough: the phone switches at its next IDR
             got = self._recv(sock, reader)
             for msg in reader if got else ():
                 if msg.type == P.MsgType.FRAME:

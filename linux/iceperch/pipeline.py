@@ -500,10 +500,17 @@ class OutputPipeline:
         recent = time.monotonic() - self.lane_last_frame_at < LIVE_RECENT_S
         return "live" if recent and newest is not None and not newest.closed else "held"
 
+    def phone_matrix(self) -> str:
+        """The colour matrix to ask the phone for (PROTOCOL.md CLIENT): BT.709 when the decoder and the
+        709->601 step both run on the GPU, BT.601 otherwise, so the CPU never does the conversion (~70% of a
+        core for a 709 stream, ~23% for a 601 one). Changes when a VA failure switches to software."""
+        return "bt709" if self.gpu_convert and self.decoder == "vah264dec" else "bt601"
+
     def snapshot(self) -> dict:
         return {
             "mode": self.mode(),
             "decoder": self.decoder,
+            "phone_matrix": self.phone_matrix(),
             "convert": "vapostproc" if self.gpu_convert else "cpu",
             "lane_visible": self.lane_visible,
             "sink": self.sink_kind,

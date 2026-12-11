@@ -206,6 +206,7 @@ def build_snapshot(*, version: str, started_at: float, output, receiver, meter: 
             "connected_s": None if s.connected_at is None else round(now - s.connected_at, 1),
             "connects": s.connects,
             "info": s.phone,
+            "matrix": s.matrix,
             "rtt_ms": None if s.rtt_ms is None else round(s.rtt_ms, 2),
             "last_error": s.last_error,
             "waiting_reason": s.waiting_reason,
@@ -265,7 +266,8 @@ def format_status(st: dict) -> str:
                                            else "connecting")
         lines.append(f"  phone    not connected via {ph['target']}: {why}")
     convert = {"vapostproc": "colour on the GPU", "cpu": "colour on the CPU"}.get(cam.get("convert") or "", "")
-    lines.append(f"  decoder  {decoder}" + (f", {convert}" if convert else ""))
+    asked = {"bt601": "BT.601 asked of the phone", "bt709": "BT.709 asked of the phone"}.get(ph.get("matrix") or "", "")
+    lines.append(f"  decoder  {decoder}" + "".join(f", {x}" for x in (convert, asked) if x))
     lines.append(f"  drops    {sm['dropped_waiting_for_keyframe']} frames waiting for a keyframe; "
                  f"{ph['connects']} connection{'s' if ph['connects'] != 1 else ''} since start")
     proc = st.get("process") or {}

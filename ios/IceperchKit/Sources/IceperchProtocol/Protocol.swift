@@ -18,6 +18,7 @@ public enum MessageType: UInt8, Sendable {
     case frame = 0x02
     case format = 0x03
     case keyframeRequest = 0x10
+    case client = 0x11
     case ping = 0x20
     case pong = 0x21
 }
@@ -43,6 +44,8 @@ public enum ProtocolError: Error, Equatable {
     case badMagic
     case payloadTooLarge(Int)
     case payloadTooShort
+    /// A JSON payload that is not an object.
+    case badJSON
 }
 
 // MARK: - Encoding
@@ -167,6 +170,32 @@ public struct FormatInfo: Codable, Equatable, Sendable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return (try? encoder.encode(self)) ?? Data("{}".utf8)
+    }
+}
+
+// MARK: - CLIENT
+
+/// Colour matrix of the stream (PROTOCOL.md CLIENT). The camera delivers BT.709; `.bt601` is converted on
+/// the phone's GPU and tagged in the SPS VUI as 6/1/6 (SMPTE 170M primaries, BT.709 transfer, BT.601 matrix).
+public enum ColourMatrix: String, Codable, Sendable {
+    case bt709
+    case bt601
+}
+
+/// CLIENT payload (laptop → phone). Fields may be added; unknown ones are ignored, and an unknown
+/// `matrix` value reads as nil (keep sending what we send).
+public struct ClientInfo: Equatable, Sendable {
+    public var matrix: ColourMatrix?
+
+    public init(matrix: ColourMatrix? = nil) {
+        self.matrix = matrix
+    }
+
+    public init(json: Data) throws {
+        guard let object = try? JSONSerialization.jsonObject(with: json), let dict = object as? [String: Any] else {
+            throw ProtocolError.badJSON
+        }
+        matrix = (dict["matrix"] as? String).flatMap(ColourMatrix.init(rawValue:))
     }
 }
 

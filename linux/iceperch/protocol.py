@@ -28,6 +28,7 @@ class MsgType(IntEnum):
     FRAME = 0x02
     FORMAT = 0x03
     KEYFRAME_REQ = 0x10
+    CLIENT = 0x11
     PING = 0x20
     PONG = 0x21
 
@@ -68,6 +69,9 @@ def unpack_frame(payload: bytes) -> tuple[int, memoryview]:
     if len(payload) < _U64.size:
         raise ProtocolError("FRAME payload shorter than pts")
     return _U64.unpack_from(payload)[0], memoryview(payload)[_U64.size:]
+
+
+MATRICES = ("bt709", "bt601")  # CLIENT "matrix" values (PROTOCOL.md)
 
 
 def pack_ping(ts_us: int | None = None) -> bytes:

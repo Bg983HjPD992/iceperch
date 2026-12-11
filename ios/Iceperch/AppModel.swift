@@ -45,6 +45,9 @@ final class AppModel {
         server = StreamServer(formatInfo: formatInfo)
         let server = self.server
         server.onKeyframeRequest = { encoder.requestKeyframe() }
+        server.onClient = { info in
+            if let matrix = info.matrix { encoder.setMatrix(matrix) }  // unknown value: keep what we send
+        }
         server.onStateChange = { [weak self] state in
             Task { @MainActor in self?.show(state) }
         }

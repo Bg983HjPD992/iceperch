@@ -38,6 +38,7 @@ do not break older peers.
 | 0x02 | FRAME       | phone → laptop  | u64 BE `pts_us` + one H.264 access unit in **Annex B** byte-stream format. `flags` bit 0 = keyframe (IDR). |
 | 0x03 | FORMAT      | phone → laptop  | Same JSON as HELLO; sent when camera, orientation, resolution or fps changes. Next FRAME is a keyframe. |
 | 0x10 | KEYFRAME_REQ| laptop → phone  | Empty. Phone sends an IDR as soon as possible. |
+| 0x11 | CLIENT      | laptop → phone  | UTF-8 JSON, see below. Sent right after HELLO, and again when its contents change. |
 | 0x20 | PING        | either          | u64 BE sender timestamp (µs, sender's monotonic clock). |
 | 0x21 | PONG        | either          | Echo of the PING payload. Used for round-trip / lag stats. |
 
@@ -60,13 +61,34 @@ do not break older peers.
 
 Fields may be added; receivers ignore unknown fields.
 
+### CLIENT JSON
+
+```json
+{
+  "matrix": "bt601"            // colour matrix the laptop wants: "bt709" | "bt601"
+}
+```
+
+- `matrix`: `bt709` (the default, standard HD) when the laptop decodes and converts colour on its GPU;
+  `bt601` when it decodes in software, so its CPU never does the 709→601 conversion that Firefox needs.
+  The laptop sends CLIENT again if this changes mid-connection (a VA-API failure switches it to software).
+- The phone converts on its own GPU and switches at the next IDR, which it sends straight away. The stream's
+  SPS VUI says which matrix it is: `bt709` = primaries/transfer/matrix 1/1/1; `bt601` = 6/1/6 (SMPTE 170M
+  primaries, BT.709 transfer, BT.601 matrix). Only the matrix is converted; the primaries tag is SMPTE 170M
+  because GStreamer's vapostproc mishandles a 601 matrix with BT.709 primaries. No FORMAT is sent: the
+  laptop reads the colour from the stream.
+- Each connection starts at `bt709`, so a laptop that never sends CLIENT gets what v1 sent. An older phone
+  skips CLIENT (unknown type) and keeps sending BT.709; the laptop converts it, at a higher CPU cost.
+- An unknown `matrix` value is ignored (the phone keeps what it sends). Fields may be added.
+
 ## Stream rules
 
 - Codec: H.264, Annex B, **no B-frames** (decode order = display order).
 - **SPS and PPS are repeated in front of every IDR.** The laptop can therefore join at any keyframe
   and needs no separate config message. (VideoToolbox emits AVCC; the app converts to Annex B and
   prepends the parameter sets itself.)
-- Keyframe at least every 2 s, plus on KEYFRAME_REQ, plus after every FORMAT.
+- Keyframe at least every 2 s, plus on KEYFRAME_REQ, plus after every FORMAT and every colour matrix change.
+- Colour: limited (video) range, BT.709 unless CLIENT asked for BT.601 (see CLIENT), tagged in the SPS VUI.
 - Encoded size is always landscape 16:9: 1920×1080 normally, 1280×720 when the phone is hot.
   Portrait mounting is handled on the phone (4K capture, centre crop); the laptop never rotates.
 - `pts_us` is the capture time on the phone's monotonic clock. v1 uses it for stats only.

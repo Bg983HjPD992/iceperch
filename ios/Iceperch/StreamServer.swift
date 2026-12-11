@@ -25,6 +25,9 @@ final class StreamServer: @unchecked Sendable {
     var formatInfo: @Sendable () -> FormatInfo
     /// Also called when a laptop connects: its first frame must be a keyframe.
     var onKeyframeRequest: @Sendable () -> Void = {}
+    /// CLIENT from the laptop (PROTOCOL.md). Also called with the defaults when a laptop connects, so a
+    /// laptop that never sends CLIENT (an older one) gets BT.709.
+    var onClient: @Sendable (ClientInfo) -> Void = { _ in }
     var onStateChange: @Sendable (State) -> Void = { _ in }
 
     private let queue = DispatchQueue(label: "iceperch.server", qos: .userInteractive)
@@ -152,6 +155,7 @@ final class StreamServer: @unchecked Sendable {
         let client = Client(connection: connection, queue: queue, server: self)
         self.client = client
         state = .connected(rttMs: nil)
+        onClient(ClientInfo(matrix: .bt709))
         client.start(hello: Encode.json(.hello, formatInfo()))
         setHasClient(true)
         onKeyframeRequest()
@@ -173,6 +177,12 @@ final class StreamServer: @unchecked Sendable {
     }
 
     fileprivate func clientWantsKeyframe() { onKeyframeRequest() }
+
+    fileprivate func clientInfo(_ which: Client, _ info: ClientInfo) {
+        guard which === client else { return }
+        log("CLIENT: matrix \(info.matrix?.rawValue ?? "unknown (kept)")")
+        onClient(info)
+    }
 
     fileprivate func log(_ message: String) { NSLog("Iceperch: %@", message) }
 }
@@ -305,6 +315,12 @@ private final class Client: @unchecked Sendable {
         switch message.knownType {
         case .keyframeRequest:
             server?.clientWantsKeyframe()
+        case .client:
+            do {
+                server?.clientInfo(self, try ClientInfo(json: message.payload))
+            } catch {
+                server?.log("CLIENT ignored: \(error)")
+            }
         case .ping:
             send(Encode.pong(echo: message.payload))
         case .pong:
