@@ -196,7 +196,7 @@ v1 assumes Ubuntu 24.04, Intel graphics and v4l2loopback 0.15.3. That covers one
    loaded, device label, usbmuxd, phone seen, phone trusted, app open, decoder, a reader open, frames
    arriving. Exit code 0 when everything is fine.
    *Status 2026-12-10: built and tested (linux/PLAN.md step 10), also reports other v4l2loopback configs and
-   Secure Boot; the beta report template asks for it. Firefox reader check pending.*
+   Secure Boot; the beta report template asks for it. Firefox reader check passed 2026-12-11.*
 5. **Colour for every browser.** Today live video is converted to BT.601 because Firefox treats the device
    that way, so Chrome is ~10% off. First measure Chrome, Chromium, Zoom's native app and OBS with the
    patch test. Then either find one conversion acceptable to all, or choose per reader (the reader's process
