@@ -139,4 +139,10 @@ which bytes go out and in what order (HELLO first, FORMAT before the IDR that fo
 - Test hook: launch argument `-phonecamThermalCycle SECONDS` toggles hot/cool on a timer and ignores the real
   thermal state.
 
+**Iceperch build checked (2026-12-10), paid team, `com.iceperch.webcam`, iOS 27.2.1:** the only Iceperch app on
+the phone (old phonecam build removed). Icon fine in light, dark and tinted (set under home screen Edit →
+Customize; the system Dark setting alone doesn't change icons) and at small sizes. Dimmed screen shows
+"● Live · tap to wake"; one tap wakes without flipping. Live in Firefox on camtest.html through the hardened
+service (30 fps, VA-API); side by side with the laptop's built-in camera, far sharper.
+
 Open questions to settle with the user when they come up (don't guess): none at the moment.

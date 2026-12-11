@@ -19,7 +19,8 @@ in ice-fishing articles. Done 2026-12-10: USPTO search (no ICEPERCH mark), AUR a
 - **Domain:** iceperch.com. It will point at GitHub Pages once the site exists (no CNAME file in the repo yet).
 - **Bundle id:** `com.iceperch.webcam` (`com.iceperch.app` is held by the old free signing team). It can never change after the first App Store Connect upload.
 
-Still to do: reserve the name in App Store Connect, point iceperch.com at GitHub Pages when the site exists.
+Still to do: reserve the name in App Store Connect, point iceperch.com at GitHub Pages when the site exists,
+rework the banner (`brand/social-preview.png`; the owner wants changes, not urgent).
 
 App Store name: "Webcam for Linux: Iceperch" (keyword first, brand last). "for Linux" only ever describes
 compatibility, never the brand, so no Linux Foundation sublicense is needed. Guideline 5.2.5: "iPhone" never
