@@ -15,6 +15,7 @@ import sys
 import time
 
 from . import __version__
+from . import notify as NT
 from . import status as ST
 
 log = logging.getLogger("iceperch")
@@ -88,12 +89,24 @@ def cmd_run(args: argparse.Namespace) -> int:
     server.start()
     meter = ST.RateMeter()
     ticks = 0
+    notifier = NT.Notifier(enabled=not args.no_notify)
+    policy = NT.NotificationPolicy()
+
+    def plug_id():
+        """Identifies one plug-in of one phone (None when not on usbmux, e.g. fakephone over TCP)."""
+        watcher = getattr(receiver.connector, "watcher", None)
+        dev = watcher.newest() if watcher else None
+        return None if dev is None else (dev.device_id, dev.attached_at)
 
     def tick() -> bool:
         nonlocal ticks
         snap = ST.build_snapshot(version=__version__, started_at=started_at, output=output, receiver=receiver,
                                  meter=meter, target=receiver.connector.describe(), label=label)
         server.publish(snap)
+        st = receiver.stats
+        for note in policy.update(time.monotonic(), state=st.state, waiting_reason=st.waiting_reason,
+                                  plug=plug_id(), info=st.phone):
+            notifier.send(note)
         ticks += 1
         if args.stats and ticks % args.stats == 0:
             log.info("%s", ST.format_stats_line(snap))
@@ -156,6 +169,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--decoder", choices=("vah264dec", "avdec_h264"),
                      help="force a decoder (default: VA-API if available)")
     run.add_argument("--stats", type=int, default=0, metavar="S", help="log stats every S seconds")
+    run.add_argument("--no-notify", action="store_true", help="no desktop notifications")
     run.add_argument("-v", "--verbose", action="store_true")
     status = sub.add_parser("status", help="show what the running service is doing")
     status.add_argument("--json", action="store_true", help="print the raw snapshot")
