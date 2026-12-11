@@ -18,6 +18,14 @@ final class AppModel {
     private(set) var hot = false
     /// An app on the laptop is viewing: video is being sent (between RESUME and PAUSE). Shown even dimmed.
     private(set) var live = false
+    /// A laptop is connected (viewing or paused).
+    private(set) var connected = false
+
+    /// The one line on the dimmed screen.
+    var dimmedLine: String {
+        if live { return "● Live · tap to wake" }
+        return connected ? "Connected · tap to wake" : "Tap to wake"
+    }
 
     let camera = CameraPipeline()
     private let server: StreamServer
@@ -191,7 +199,13 @@ final class AppModel {
     // MARK: status
 
     private func show(_ state: StreamServer.State) {
-        if case .connected(_, let viewing) = state { live = viewing && !cameraDenied } else { live = false }
+        if case .connected(_, let viewing) = state {
+            live = viewing && !cameraDenied
+            connected = !cameraDenied
+        } else {
+            live = false
+            connected = false
+        }
         guard !cameraDenied else { return }
         switch state {
         case .stopped, .waiting:

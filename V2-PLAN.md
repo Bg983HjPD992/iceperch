@@ -201,6 +201,11 @@ v1 assumes Ubuntu 24.04, Intel graphics and v4l2loopback 0.15.3. That covers one
    RESUME and PAUSE), a neutral "Connected" line otherwise. No new controls. The security patch of
    2026-12-10 already keeps a "● Live · tap to wake" line on the dimmed screen; this item replaces its
    wording with the viewing/connected distinction, and the line must stay visible when dimmed.
+   *Status 2026-12-11: done.* 4 pt red border (55 pt continuous corners, the 14 Pro's display), taps pass
+   through it; "Connected via USB" / "Connected · tap to wake" in grey while paused. With a laptop that never
+   pauses (rev 1) the border shows whenever connected, since video is going out. Against OLED burn-in (the
+   owner's call) the border and the dimmed line fade slowly between full and 35% opacity, 4 s each way.
+   Checked with the 10 Firefox cycles of item 1: the border came and went with each RESUME and PAUSE (user).
 3. **Desktop notifications** (via `notify-send` / the freedesktop D-Bus API, ignored if unavailable): phone
    connected, phone disconnected (only if it was live), "phone is hot, dropped to 720p". Rate-limited.
    Plus the one that saves a support question: "iPhone connected. Open Iceperch on it to start the
