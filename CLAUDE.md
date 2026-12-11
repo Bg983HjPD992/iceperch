@@ -10,8 +10,9 @@ user service (`linux/`) that receives it and feeds a v4l2loopback virtual camera
 ## Product rules (don't break these)
 
 - No settings. In v1 the only control in the app is tap-to-flip front/rear. V2-PLAN.md adds exactly three, each
-  argued there: the pairing confirmation (M4), the microphone switch (M5) and the Pro line (trial, purchase,
-  restore; M6). Don't add others. The Linux side has no UI beyond `iceperch status` (and `iceperch doctor`, M1).
+  argued there: the mic button, the menu button (paired laptops, Pro, help, about; no behaviour switches) and
+  the pairing prompt that appears only when a laptop asks. They live in a bottom bar (portrait) / right-hand
+  column (landscape); everywhere else a tap flips. Layout in V2-PLAN.md "The phone screen". Don't add others. The Linux side has no UI beyond `iceperch status` (and `iceperch doctor`, M1).
 - Wi-Fi is the only Pro feature (a $0.99 one-time unlock on the phone). Never gate anything on the Linux side,
   and never watermark, cap or nag the free version.
 - The virtual camera "iPhone Camera" always exists and always produces frames (placeholder when no phone).

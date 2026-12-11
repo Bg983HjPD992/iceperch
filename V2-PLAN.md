@@ -14,8 +14,8 @@ Revised 2026-12-10 after the security review of v1 and the decision to add a Pro
 
 The product rules in CLAUDE.md still hold. Every feature below either decides something automatically or
 removes a step for the user. v2 adds exactly three controls, each because the alternative is worse: a
-"Pair" confirmation (M4), a microphone switch (M5) and the Pro line with its trial, purchase and
-"Restore purchase" (M6).
+microphone switch (M5), a menu button (M4) and a pairing prompt that appears only when a laptop asks
+(M4). None of them changes how the camera behaves. Layout: see "The phone screen" below.
 
 ## Who it is for
 
@@ -49,6 +49,52 @@ place only (see M6).
 
 Nothing goes public before 2.0 passes the M8 checks. 1.1 is a private beta whose job is to find hardware
 and distros the owner doesn't have.
+
+## The phone screen (from 1.1)
+
+Decided 2026-12-10. The same pattern as Apple's Camera app: controls in a bar along the bottom in portrait
+and down the right-hand side in landscape; everywhere else, a tap flips front/rear.
+
+```
+Portrait                          Landscape (island side varies)
+┌─────────────────────┐          ┌──────────────────────────┬─────┐
+│                     │          │                          │[mic]│
+│   tap: flip camera  │          │     tap: flip camera     │     │
+│                     │          │  (pairing card appears   │dead │
+│                     │          │   centred when needed)   │     │
+├─────────────────────┤          │                          │ [⋯] │
+│[mic] Live·front [⋯] │          └──────────────────────────┴─────┘
+│      (or Pair 4821) │
+└─────────────────────┘
+```
+
+- **Portrait bar:** mic on the left, the status line in the centre, the menu on the right. The centre slot
+  turns into the pairing prompt ("Pair with <hostname>? Code 4821", Pair / Cancel) only while a request is
+  waiting.
+- **Landscape column**, on the right: mic at the top, menu at the bottom, dead space between. The Dynamic
+  Island sits mid-way along one short edge (which one depends on the rotation), so the pairing prompt is a
+  centred card in landscape, not a slot in the column.
+- **Sizes:** visible buttons 44–50 pt, touch areas about 60 pt (Apple's minimum is 44×44). The bar is the safe
+  area plus about 70 pt. Taps in the bar outside a button do nothing, so a slightly-off tap never flips the
+  camera or switches the mic. The flip area is roughly 80–85% of the screen.
+- **Safe areas:** lay the bar out inside the safe area (SwiftUI's default; don't override it), so a swipe up
+  from the home indicator can never hit the mic.
+- **Stands:** desk stands often have a lip along the bottom edge, and clamps grip it. Keep the buttons clear
+  of the very edge, and ask beta testers whether anything was hidden by their stand.
+- **While the pairing prompt is shown,** tap-to-flip is paused, so a stray tap can't do anything.
+- **Dimmed:** the bar hides and the first tap anywhere only wakes the screen. The bottom line still reads
+  "● Live · tap to wake" while video goes out, with a mic icon added while the mic is on (an indicator only,
+  not a button).
+- **The menu** (⋯) opens a plain sheet. It holds no switches that change behaviour; resolution, frame rate,
+  dim delay and similar never go here, or it becomes a settings screen.
+  - *Paired with:* the laptop names, and Forget.
+  - *Iceperch Pro* (M6): free / trial with time left / Pro; Try, Buy, and Restore purchase.
+  - *Help:* "Set up your computer" (link to the site or README: a first-time App Store user sees "waiting for
+    laptop" and needs this) and "Something not working?" (`iceperch doctor`, GitHub issues).
+  - *About:* version, "Logo drawn by the developer's kid", open-source licences, privacy policy.
+
+The menu, Help and About can come with the first TestFlight build (M3); pairing and Forget arrive in M4,
+the mic button in M5, the Pro entry in M6.
 
 ## Milestones
 
@@ -137,7 +183,7 @@ finding: loopback on the phone is shared by every app, so "it came through the c
   matters there.
 - **Unpaired peers** get one thing only: the right to send `PAIR_REQ`. Rate-limit it (one prompt at a time,
   a few seconds between prompts) so a hostile app cannot spam the screen.
-- The phone shows "Paired with <hostname>"; a long press on that line forgets all laptops.
+- The phone shows "Paired with <hostname>" in the menu, with Forget there (see "The phone screen").
 - **Upgrading from v1:** a 2.0 phone refuses a v1 service with a clear "update Iceperch on the laptop"
   status, and the reverse. Bump `proto` to 2.
 - **Trusted phone on the laptop:** once paired, the service connects only to phones it holds a key for,
@@ -153,8 +199,9 @@ finding: loopback on the phone is shared by every app, so "it came through the c
 
 Needs M4: audio is only ever sent to a paired, authenticated laptop.
 
-- **A switch on the phone, off by default.** A small microphone button beside the status line (a tap
-  anywhere else still flips the camera). The phone decides, never the laptop. The choice is remembered,
+- **A switch on the phone, off by default.** The mic button in the control bar (left end in portrait, top of
+  the column in landscape; see "The phone screen"). It is never in the menu: its state must be visible at a
+  glance and it must turn off with one tap mid-call. The phone decides, never the laptop. The choice is remembered,
   like front/rear.
 - **Permission only when first switched on.** No `NSMicrophoneUsageDescription` prompt for people who never
   use audio. If permission is denied the button shows it and points to Settings.
@@ -214,7 +261,8 @@ record in PROTOCOL.md:
   - StoreKit 2, one-time purchase, no subscription, no account. Entitlement checked on the phone: without
     it the app does not advertise on Bonjour or open the Wi-Fi listener. No local-network prompt for free users.
   - Offered in one place: when a paired laptop is known and the cable is unplugged, the status line reads
-    "Wi-Fi is part of Iceperch Pro" with the price; tapping it opens Apple's purchase sheet. Nowhere else.
+    "Wi-Fi is part of Iceperch Pro" with the price; tapping it opens Apple's purchase sheet. The menu's Pro
+    entry is where to find it again (status, Try, Buy, Restore), not an advert. No other prompts.
   - **Free trial: 72 hours, once, started by the user.** The same line offers "Try Wi-Fi free for 72
     hours". After it has been used the offer is gone and only the purchase remains. Nothing starts
     automatically, so the trial is not used up by installing the app; the user starts it when they are
@@ -234,7 +282,7 @@ record in PROTOCOL.md:
     - Alternative considered: Apple's sanctioned $0 "3-day Trial" in-app purchase (guideline 3.1.1). It
       ties the trial to the Apple account, but developers report extra logic for refunds and reinstalls
       and some user confusion at a $0 purchase sheet. Not worth it at this price; revisit if abuse shows up.
-  - "Restore purchase" must exist (App Review requires it for one-time unlocks): put it behind the same line.
+  - "Restore purchase" must exist (App Review requires it for one-time unlocks): in the menu's Pro entry.
   - Family Sharing on, so one purchase covers a household.
   - The Pro code stays in the public MIT repository. People who build the app themselves get Wi-Fi; that
     is accepted. The purchase is for convenience and to support the project.
@@ -287,7 +335,7 @@ Windows and macOS clients, Android phones.
 
 - The desktop's GPU, distro and kernel (sets M1's first target).
 - Whether the beta should be open (a public TestFlight link) or invitation only.
-- **Where the microphone button sits** and what it looks like at 0.6 preview opacity and on the dimmed screen.
-  Give it a generous dead zone (or make flipping a long press) so taps near it don't flip the camera by accident.
+- What the mic and menu buttons look like over the 0.6-opacity preview (placement is decided: see "The phone
+  screen").
 
 Decided 2026-12-10: the Pro price is a flat $0.99, one product.
