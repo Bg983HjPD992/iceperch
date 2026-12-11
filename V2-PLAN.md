@@ -172,6 +172,8 @@ v1 assumes Ubuntu 24.04, Intel graphics and v4l2loopback 0.15.3. That covers one
   user on the active seat (logind `Active` session) owns the camera and the phone; a background session's
   service waits, and takes over when its session becomes active (fast user switching). Test: two users
   logged in, switch back and forth, the camera follows the active one and never shows two writers.
+  *Status 2026-12-11: built and tested with two services and a stand-in for logind (linux/PLAN.md step 13);
+  a real two-account fast-user-switch check is still to do.*
 - Test: the full v1 test suite plus a browser check on (a) the owner's desktop, (b) one AMD machine or VM
   with GPU passthrough, (c) Fedora and Arch in VMs with software decoding. Fill in a support table in the
   README from the results.

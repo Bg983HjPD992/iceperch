@@ -169,6 +169,13 @@ def loopback_module_version() -> str | None:
         return None
 
 
+def standby_snapshot(*, version: str, started_at: float, reason: str) -> dict:
+    """The service is running but does not hold the camera (another user's session is active)."""
+    proc = {"open_fds": open_fd_count()}
+    return {"version": version, "pid": os.getpid(), "uptime_s": round(time.monotonic() - started_at, 1),
+            "standby": reason, "process": proc}
+
+
 def build_snapshot(*, version: str, started_at: float, output, receiver, meter: RateMeter,
                    target: str, label: str | None) -> dict:
     """Everything `iceperch status` shows. Called on the main loop."""
@@ -243,6 +250,10 @@ def _num(v: float | None, fmt: str = "{:.1f}", unit: str = "") -> str:
 
 
 def format_status(st: dict) -> str:
+    if st.get("standby"):
+        return (f"Iceperch {st['version']}, running {_fmt_duration(st['uptime_s'])} (pid {st['pid']})\n"
+                f"  standing by: {st['standby']}.\n"
+                "  This user's service takes the camera and the phone when its session is the active one.")
     cam, ph, sm = st["camera"], st["phone"], st["stream"]
     mode = {"live": "live video", "held": "holding the last frame", "placeholder": "placeholder"}.get(
         cam["mode"], cam["mode"])

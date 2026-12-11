@@ -47,7 +47,8 @@ ios/               iOS app (built on the Mac only); see ios/PLAN.md
   switches between a placeholder source and the live decode branch (e.g. `input-selector` or
   `compositor`), rather than tearing down `v4l2sink`. This is the main technical risk; prototype it first.
 - On disconnect: hold the last live frame 2 s, then placeholder; reconnect with backoff.
-- Runs as a systemd **user** service. `iceperch status` talks to it over a Unix socket.
+- Runs as a systemd **user** service. `iceperch status` talks to it over a Unix socket. With several users
+  logged in, only the active session's service holds the camera and the phone; the others stand by.
 - v4l2loopback: `options v4l2loopback exclusive_caps=1 card_label="iPhone Camera" devices=1`.
   `exclusive_caps=1` is required for Chrome; it also means browsers only see the device while a
   producer is writing, which is why the placeholder must run from service start.

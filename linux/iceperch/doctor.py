@@ -307,6 +307,14 @@ def run_checks(env: Env) -> list[Check]:
         if snap.get("starting"):
             add(Check(WARN, "The Iceperch service is still starting; run doctor again in a few seconds."))
             snap = None
+        elif snap.get("standby"):
+            reason = snap["standby"]
+            add(Check(WARN, f"The Iceperch service is standing by: {reason}.",
+                      ["only the user at the screen gets the camera: switch to the session that should use it"]
+                      if "another user" in reason else
+                      ["another program or user's service still holds the camera; it should free it within "
+                       "seconds", "if this stays: systemctl --user restart iceperch, and report it"]))
+            snap = None
         else:
             cam = snap.get("camera", {})
             text = f"service running (Iceperch {snap.get('version')}, up {ST._fmt_duration(snap.get('uptime_s'))})"
