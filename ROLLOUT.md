@@ -16,10 +16,14 @@ Checked: no GitHub repo or account, no PyPI or npm package, no App Store app; on
 in ice-fishing articles. Done 2026-12-10: USPTO search (no ICEPERCH mark), AUR and Ubuntu packages (no
 `iceperch` package), GitHub repo `iceperch` created.
 
-- **Domain:** iceperch.com. It will point at GitHub Pages once the site exists (no CNAME file in the repo yet).
+- **Domain and site:** iceperch.com, a static site in `docs/` served by GitHub Pages (`docs/CNAME`), built
+  2026-12-10. No analytics, cookies, JavaScript or third-party requests. App Store Connect URLs: support
+  https://iceperch.com/support/, privacy policy https://iceperch.com/privacy/, marketing https://iceperch.com/.
+  The privacy page must match PRIVACY.md (`linux/tests/test_site_privacy.py`). Contact address
+  hello@iceperch.com (forwarded; not the owner's personal address).
 - **Bundle id:** `com.iceperch.webcam` (`com.iceperch.app` is held by the old free signing team). It can never change after the first App Store Connect upload.
 
-Still to do: reserve the name in App Store Connect, point iceperch.com at GitHub Pages when the site exists,
+Still to do: reserve the name in App Store Connect, the iceperch.com DNS records and hello@ forwarding (owner, at GoDaddy),
 rework the banner (`brand/social-preview.png`; the owner wants changes, not urgent).
 
 App Store name: "Webcam for Linux: Iceperch" (keyword first, brand last). "for Linux" only ever describes

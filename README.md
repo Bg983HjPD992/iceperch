@@ -18,7 +18,10 @@ screen to switch between the front and rear cameras.
 - Portrait or landscape: the phone can stand either way; the picture is always upright 16:9.
 - Face-driven exposure and focus, video HDR, longer exposures instead of noise in dim rooms, and a
   step-down to 720p if the phone gets hot.
-- No network, no accounts, nothing recorded (see [PRIVACY.md](PRIVACY.md)).
+- No network, no accounts, nothing recorded (see the [privacy policy](https://iceperch.com/privacy/)).
+
+Website: [iceperch.com](https://iceperch.com). Setup: [iceperch.com/linux](https://iceperch.com/linux/).
+Help: [iceperch.com/support](https://iceperch.com/support/) or hello@iceperch.com.
 
 **Status:** early beta. Tested on Ubuntu 24.04 (Intel graphics) with an iPhone 14 Pro only. USB only; no
 audio yet. If you're testing it, please [report how it went](https://github.com/Bg983HjPD992/iceperch/issues/new/choose), especially your GPU
@@ -39,7 +42,7 @@ camera. The wire format is in [PROTOCOL.md](PROTOCOL.md) and the design in [SPEC
 ```
 sudo apt install git usbmuxd python3-gi gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base \
     gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
-git clone <this repository> iceperch
+git clone https://github.com/Bg983HjPD992/iceperch.git iceperch
 iceperch/linux/install/install.sh
 ```
 
