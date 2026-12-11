@@ -43,7 +43,7 @@ import Testing
         let obj = try #require(try JSONSerialization.jsonObject(with: info.jsonData()) as? [String: Any])
         #expect(Set(obj.keys) == ["proto", "app", "device", "camera", "orientation", "width", "height",
                                   "fps", "codec", "bitrate", "rev"])
-        #expect(obj["proto"] as? Int == 1)
+        #expect(obj["proto"] as? Int == 2)
         #expect(obj["codec"] as? String == "h264")
         #expect(obj["device"] as? String == "iPhone15,2")
         #expect(obj["width"] as? Int == 1920)
@@ -130,11 +130,11 @@ import Testing
         #expect(try reader.drain().map(\.knownType) == [.pause, .resume])
     }
 
-    @Test func helloCarriesProtoOneAndRev() throws {
+    @Test func formatCarriesProtoTwoAndRev() throws {
         let info = FormatInfo(app: "0", device: "d", camera: "rear", orientation: "landscape",
                               width: 1920, height: 1080, fps: 30, bitrate: 1)
         let json = try #require(try JSONSerialization.jsonObject(with: info.jsonData()) as? [String: Any])
-        #expect(json["proto"] as? Int == 1)  // old laptops refuse anything but 1
+        #expect(json["proto"] as? Int == 2)  // proto 2: FORMAT after AUTH carries what HELLO did in proto 1
         #expect(json["rev"] as? Int == 2)
     }
 

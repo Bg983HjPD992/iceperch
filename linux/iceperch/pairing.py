@@ -1,0 +1,519 @@
+"""Pairing and the per-connection proof (PROTOCOL.md "Pairing and authentication", proto 2).
+
+The handshake functions are shared by the service, tools/fakephone and ios/tools/phoneprobe, and match
+ios/IceperchKit's Pairing.swift byte for byte (test vectors in tests/test_pairing.py and PairingTests.swift).
+
+- Pairing: X25519 between the laptop and the phone, with the laptop committing to its public value first, so a
+  go-between cannot steer the 4-digit code. Both sides derive the code and the key from the shared secret and
+  a transcript of everything said. The key is never sent.
+- Every connection: HMAC-SHA256 challenge and response over both sides' fresh nonces, before the phone says
+  anything about itself or sends any video.
+
+X25519 needs the `cryptography` package (python3-cryptography on Ubuntu); only `x25519()` and
+`generate_keypair()` use it, so the rest (and `iceperch status`) work without it.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import socket
+import struct
+import tempfile
+import time
+import unicodedata
+from typing import Callable
+
+from . import protocol as P
+
+NONCE_LEN = 32
+KEY_LEN = 32
+ID_HEX_LEN = 32          # ids are 16 random bytes, lowercase hex
+NAME_MAX = 63            # characters of a laptop name shown on the phone
+
+_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+
+
+HANDSHAKE_STEP_S = 2.0   # each answer in the handshake must come within this
+PAIR_WAIT_S = 65.0       # for the user to compare codes and tap Pair (the phone gives up after 60 s)
+DECLINED_BACKOFF_S = 30.0  # after Cancel on the phone, don't ask that phone again for this long
+
+
+class PairingError(P.ProtocolError):
+    """A pairing or authentication message that is malformed or does not check out."""
+
+
+class NeedsUpdate(PairingError):
+    """The other side speaks another proto. `which` is the side to update: "phone" or "laptop"."""
+
+    def __init__(self, which: str, message: str) -> None:
+        super().__init__(message)
+        self.which = which
+
+
+class Refused(PairingError):
+    """REFUSED from the phone: busy, declined, timeout, unknown, bad-mac, proto."""
+
+    def __init__(self, reason: str, retry_s: float | None = None) -> None:
+        self.reason, self.retry_s = reason, retry_s
+        super().__init__(REFUSED_TEXT.get(reason, f"the iPhone refused the connection ({reason})"))
+
+
+class WaitBeforePairing(PairingError):
+    """The phone declined recently; asking again now would just put the prompt back."""
+
+    def __init__(self, message: str, retry_s: float) -> None:
+        super().__init__(message)
+        self.retry_s = retry_s
+
+
+REFUSED_TEXT = {
+    "busy": "the iPhone is already showing a pairing prompt; trying again shortly",
+    "declined": "pairing was cancelled on the iPhone",
+    "timeout": "nobody tapped Pair on the iPhone in time",
+    "unknown": "the iPhone doesn't know this computer (it was forgotten there): pairing again",
+    "bad-mac": "the iPhone's key for this computer doesn't match: pairing again",
+    "proto": "the Iceperch app on the iPhone is newer than this computer's Iceperch: update it (iceperch.com/linux)",
+}
+PHONE_TOO_OLD = "the Iceperch app on the iPhone is too old for this computer: update it from the App Store"
+LAPTOP_TOO_OLD = "the Iceperch app on the iPhone is newer than this computer's Iceperch: update it (iceperch.com/linux)"
+
+
+# -- encoding ------------------------------------------------------------------
+
+def enc(field: bytes) -> bytes:
+    """Length-prefixed field (u16 BE length + bytes), so concatenations are unambiguous."""
+    if len(field) > 0xFFFF:
+        raise ValueError("field too long")
+    return struct.pack(">H", len(field)) + field
+
+
+def new_id() -> str:
+    return secrets.token_hex(16)
+
+
+def new_nonce() -> bytes:
+    return secrets.token_bytes(NONCE_LEN)
+
+
+def check_id(value) -> str:
+    if not isinstance(value, str) or not _ID_RE.match(value):
+        raise PairingError("bad id")
+    return value
+
+
+def from_hex(value, length: int, what: str) -> bytes:
+    if not isinstance(value, str) or len(value) != 2 * length:
+        raise PairingError(f"bad {what}")
+    try:
+        return bytes.fromhex(value)
+    except ValueError:
+        raise PairingError(f"bad {what}") from None
+
+
+def clean_name(name) -> str:
+    """A laptop name fit to show on the phone: printable characters only, at most NAME_MAX of them."""
+    if not isinstance(name, str):
+        return "computer"
+    kept = "".join(c for c in name if unicodedata.category(c)[0] not in "CZ" or c == " ")
+    kept = " ".join(kept.split())[:NAME_MAX]
+    return kept or "computer"
+
+
+def laptop_name() -> str:
+    return clean_name(socket.gethostname())
+
+
+# -- crypto --------------------------------------------------------------------
+
+def hkdf_sha256(ikm: bytes, salt: bytes, info: bytes, length: int) -> bytes:
+    """RFC 5869 HKDF with SHA-256."""
+    prk = hmac.new(salt, ikm, hashlib.sha256).digest()
+    out, block, counter = b"", b"", 1
+    while len(out) < length:
+        block = hmac.new(prk, block + info + bytes([counter]), hashlib.sha256).digest()
+        out += block
+        counter += 1
+    return out[:length]
+
+
+def generate_keypair() -> tuple[bytes, bytes]:
+    """(private, public) raw 32-byte X25519 keys."""
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, PublicFormat
+
+    key = X25519PrivateKey.generate()
+    private = key.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
+    public = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    return private, public
+
+
+def public_from_private(private: bytes) -> bytes:
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    return X25519PrivateKey.from_private_bytes(private).public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+
+
+def x25519(private: bytes, peer_public: bytes) -> bytes:
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+
+    try:
+        shared = X25519PrivateKey.from_private_bytes(private).exchange(X25519PublicKey.from_public_bytes(peer_public))
+    except ValueError as e:  # e.g. a low-order point: all-zero shared secret
+        raise PairingError(f"bad public key: {e}") from None
+    return shared
+
+
+def commitment(laptop_pub: bytes, laptop_nonce: bytes) -> bytes:
+    """The laptop's PAIR_REQ commits to its public value before it sees the phone's."""
+    return hashlib.sha256(b"iceperch-commit-1" + enc(laptop_pub) + enc(laptop_nonce)).digest()
+
+
+def transcript(*, phone_id: str, laptop_id: str, name: str, phone_nonce: bytes, laptop_nonce: bytes,
+               laptop_pub: bytes, phone_pub: bytes) -> bytes:
+    return hashlib.sha256(
+        b"iceperch-pair-1" + enc(phone_id.encode()) + enc(laptop_id.encode()) + enc(name.encode())
+        + enc(phone_nonce) + enc(laptop_nonce) + enc(laptop_pub) + enc(phone_pub)
+    ).digest()
+
+
+def pair_code(shared: bytes, transcript_hash: bytes) -> str:
+    """The 4-digit code both sides show."""
+    n = int.from_bytes(hkdf_sha256(shared, transcript_hash, b"iceperch code", 4), "big")
+    return f"{n % 10000:04d}"
+
+
+def pair_key(shared: bytes, transcript_hash: bytes) -> bytes:
+    return hkdf_sha256(shared, transcript_hash, b"iceperch key", KEY_LEN)
+
+
+def pair_ok_mac(key: bytes, transcript_hash: bytes) -> bytes:
+    """PAIR_OK: the phone shows it derived the same key (and that the user tapped Pair)."""
+    return hmac.new(key, b"iceperch-pair-ok" + transcript_hash, hashlib.sha256).digest()
+
+
+def auth_mac(key: bytes, role: str, *, phone_id: str, laptop_id: str, phone_nonce: bytes,
+             laptop_nonce: bytes) -> bytes:
+    """AUTH (role "laptop") and AUTH_OK (role "phone"). Different labels, so neither can be replayed as
+    the other."""
+    if role not in ("laptop", "phone"):
+        raise ValueError(role)
+    msg = (f"iceperch-auth-{role}".encode() + enc(phone_id.encode()) + enc(laptop_id.encode())
+           + enc(phone_nonce) + enc(laptop_nonce))
+    return hmac.new(key, msg, hashlib.sha256).digest()
+
+
+def macs_equal(a: bytes, b: bytes) -> bool:
+    return hmac.compare_digest(a, b)
+
+
+class LaptopPairing:
+    """The laptop's side of one pairing exchange: PAIR_REQ, then PAIR_REVEAL once PAIR_KEY came."""
+
+    def __init__(self, *, laptop_id: str, name: str, phone_id: str, phone_nonce: bytes) -> None:
+        self.laptop_id, self.name, self.phone_id, self.phone_nonce = laptop_id, name, phone_id, phone_nonce
+        self.private, self.public = generate_keypair()
+        self.nonce = new_nonce()
+        self.code: str | None = None
+        self.key: bytes | None = None
+        self.transcript: bytes | None = None
+
+    def request(self) -> dict:
+        return {"proto": 2, "id": self.laptop_id, "name": self.name,
+                "commit": commitment(self.public, self.nonce).hex()}
+
+    def reveal(self, pair_key_msg: dict) -> dict:
+        """Takes PAIR_KEY, works out the code and key, returns PAIR_REVEAL."""
+        phone_pub = from_hex(pair_key_msg.get("pub"), 32, "public key")
+        shared = x25519(self.private, phone_pub)
+        self.transcript = transcript(phone_id=self.phone_id, laptop_id=self.laptop_id, name=self.name,
+                                     phone_nonce=self.phone_nonce, laptop_nonce=self.nonce,
+                                     laptop_pub=self.public, phone_pub=phone_pub)
+        self.code = pair_code(shared, self.transcript)
+        self.key = pair_key(shared, self.transcript)
+        return {"pub": self.public.hex(), "nonce": self.nonce.hex()}
+
+    def confirm(self, pair_ok_msg: dict) -> bytes:
+        """Checks PAIR_OK; returns the key to keep."""
+        mac = from_hex(pair_ok_msg.get("mac"), 32, "mac")
+        if self.key is None or not macs_equal(mac, pair_ok_mac(self.key, self.transcript)):
+            raise PairingError("the phone's PAIR_OK does not match: not pairing")
+        return self.key
+
+
+class PhonePairing:
+    """The phone's side of one pairing exchange (tools/fakephone; the app does the same in Swift)."""
+
+    def __init__(self, *, phone_id: str, phone_nonce: bytes, request: dict) -> None:
+        self.phone_id, self.phone_nonce = phone_id, phone_nonce
+        if request.get("proto") != 2:
+            raise PairingError(f"laptop speaks proto {request.get('proto')}")
+        self.laptop_id = check_id(request.get("id"))
+        raw = request.get("name")
+        if not isinstance(raw, str) or not 0 < len(raw.encode()) <= 255:
+            raise PairingError("bad name")
+        self.raw_name = raw                 # bound into the transcript as sent
+        self.name = clean_name(raw)         # what the prompt shows
+        self.commit = from_hex(request.get("commit"), 32, "commitment")
+        self.private, self.public = generate_keypair()
+        self.code: str | None = None
+        self.key: bytes | None = None
+        self.transcript: bytes | None = None
+
+    def key_message(self) -> dict:
+        return {"pub": self.public.hex()}
+
+    def reveal(self, reveal_msg: dict) -> str:
+        """Checks PAIR_REVEAL against the commitment; returns the code to show."""
+        laptop_pub = from_hex(reveal_msg.get("pub"), 32, "public key")
+        laptop_nonce = from_hex(reveal_msg.get("nonce"), NONCE_LEN, "nonce")
+        if not macs_equal(commitment(laptop_pub, laptop_nonce), self.commit):
+            raise PairingError("PAIR_REVEAL does not match the PAIR_REQ commitment")
+        shared = x25519(self.private, laptop_pub)
+        self.transcript = transcript(phone_id=self.phone_id, laptop_id=self.laptop_id, name=self.raw_name,
+                                     phone_nonce=self.phone_nonce, laptop_nonce=laptop_nonce,
+                                     laptop_pub=laptop_pub, phone_pub=self.public)
+        self.code = pair_code(shared, self.transcript)
+        self.key = pair_key(shared, self.transcript)
+        return self.code
+
+    def ok_message(self) -> dict:
+        return {"mac": pair_ok_mac(self.key, self.transcript).hex()}
+
+
+# -- the laptop's whole handshake -------------------------------------------------
+
+class MessageIO:
+    """Blocking reads of whole messages with a deadline, answering the phone's PINGs and sending our own
+    every second, so neither side's silence timeout fires while the user reads a pairing prompt."""
+
+    def __init__(self, sock: socket.socket, reader: P.MessageReader, stopping=None) -> None:
+        self.sock, self.reader, self.stopping = sock, reader, stopping
+        self.next_ping = time.monotonic() + 1.0
+
+    def send_json(self, msg_type: int, obj: dict) -> None:
+        self.sock.sendall(P.pack_json(msg_type, obj))
+
+    def expect(self, wanted: tuple[int, ...], within: float) -> P.Message:
+        deadline = time.monotonic() + within
+        while True:
+            for msg in self.reader:
+                if msg.type == P.MsgType.PING:
+                    self.sock.sendall(P.pack(P.MsgType.PONG, msg.payload))
+                elif msg.type in wanted or msg.type == P.MsgType.REFUSED:
+                    return msg
+                elif msg.type in (P.MsgType.FRAME, P.MsgType.HELLO, P.MsgType.FORMAT, P.MsgType.PAIR_KEY,
+                                  P.MsgType.PAIR_OK, P.MsgType.AUTH_OK):
+                    raise PairingError(f"unexpected message type {msg.type:#x} during the handshake")
+                # PONG and unknown types: skip
+            now = time.monotonic()
+            if self.stopping is not None and self.stopping.is_set():
+                raise TimeoutError("stopping")
+            if now >= deadline:
+                names = "/".join(P.MsgType(t).name for t in wanted)
+                raise TimeoutError(f"no {names} from the phone")
+            if now >= self.next_ping:
+                self.sock.sendall(P.pack_ping())
+                self.next_ping = now + 1.0
+            self.sock.settimeout(max(0.01, min(deadline, self.next_ping) - now))
+            try:
+                data = self.sock.recv(65536)
+            except socket.timeout:
+                continue
+            if not data:
+                raise ConnectionError("phone closed the connection")
+            self.reader.feed(data)
+
+
+def _json(msg: P.Message) -> dict:
+    obj = P.parse_json(msg.payload)
+    if msg.type == P.MsgType.REFUSED:
+        retry = obj.get("retry_s")
+        raise Refused(str(obj.get("reason", "?"))[:20], float(retry) if isinstance(retry, (int, float)) else None)
+    return obj
+
+
+class LaptopAuth:
+    """Runs the laptop's side of PROTOCOL.md's handshake on a fresh connection: HELLO, pairing if this phone
+    has no key here, AUTH, AUTH_OK, FORMAT. Keeps what must outlive one connection (the store, phones that
+    need pairing again, Cancel backoff)."""
+
+    def __init__(self, store: KeyStore, name: str | None = None, allow_pairing: bool = True) -> None:
+        self.store = store
+        self.name = name or laptop_name()
+        self.allow_pairing = allow_pairing
+        self.repair: set[str] = set()                # the phone said it doesn't know our key
+        self.declined_until: dict[str, float] = {}
+
+    def handshake(self, sock: socket.socket, reader: P.MessageReader, *, stopping=None,
+                  on_code: Callable[[str | None], None] = lambda code: None) -> tuple[str, dict]:
+        """Returns (phone id, the phone's FORMAT: what HELLO carried in proto 1)."""
+        io = MessageIO(sock, reader, stopping)
+        hello = P.parse_json(io.expect((P.MsgType.HELLO,), HANDSHAKE_STEP_S).payload)
+        proto = hello.get("proto")
+        if proto == 1:
+            raise NeedsUpdate("phone", PHONE_TOO_OLD)
+        if proto != P.PROTO_VERSION:
+            raise NeedsUpdate("laptop", LAPTOP_TOO_OLD)
+        phone_id = check_id(hello.get("id"))
+        phone_nonce = from_hex(hello.get("nonce"), NONCE_LEN, "nonce")
+        # Say something at once: a phone that sees a connection close before the laptop sent anything takes
+        # it for a proto 1 laptop refusing its HELLO, and shows "update Iceperch on the computer".
+        io.sock.sendall(P.pack_ping())
+        io.next_ping = time.monotonic() + 1.0
+
+        key = None if phone_id in self.repair else self.store.key_for(phone_id)
+        if key is None:
+            key = self._pair(io, phone_id, phone_nonce, on_code)
+
+        laptop_id = self.store.laptop_id
+        nonce = new_nonce()
+        io.send_json(P.MsgType.AUTH, {
+            "proto": P.PROTO_VERSION, "id": laptop_id, "nonce": nonce.hex(),
+            "mac": auth_mac(key, "laptop", phone_id=phone_id, laptop_id=laptop_id, phone_nonce=phone_nonce,
+                            laptop_nonce=nonce).hex()})
+        try:
+            ok = _json(io.expect((P.MsgType.AUTH_OK,), HANDSHAKE_STEP_S))
+        except Refused as e:
+            if e.reason in ("unknown", "bad-mac"):
+                self.repair.add(phone_id)  # the key stays until a new pairing replaces it
+            raise
+        mac = from_hex(ok.get("mac"), 32, "mac")
+        want = auth_mac(key, "phone", phone_id=phone_id, laptop_id=laptop_id, phone_nonce=phone_nonce,
+                        laptop_nonce=nonce)
+        if not macs_equal(mac, want):
+            raise PairingError("the phone could not prove it holds this computer's key: not using it")
+        fmt = P.parse_json(io.expect((P.MsgType.FORMAT,), HANDSHAKE_STEP_S).payload)
+        if isinstance(fmt.get("device"), str):
+            self.store.note_device(phone_id, fmt["device"])
+        return phone_id, fmt
+
+    def _pair(self, io: MessageIO, phone_id: str, phone_nonce: bytes, on_code) -> bytes:
+        if not self.allow_pairing:
+            raise PairingError("this iPhone is not paired with this computer")
+        left = self.declined_until.get(phone_id, 0) - time.monotonic()
+        if left > 0:
+            raise WaitBeforePairing(f"pairing was cancelled on the iPhone; asking again in {left:.0f} s", left)
+        pairing = LaptopPairing(laptop_id=self.store.laptop_id, name=self.name, phone_id=phone_id,
+                                phone_nonce=phone_nonce)
+        io.send_json(P.MsgType.PAIR_REQ, pairing.request())
+        try:
+            io.send_json(P.MsgType.PAIR_REVEAL, pairing.reveal(_json(io.expect((P.MsgType.PAIR_KEY,),
+                                                                                  HANDSHAKE_STEP_S))))
+            on_code(pairing.code)
+            key = pairing.confirm(_json(io.expect((P.MsgType.PAIR_OK,), PAIR_WAIT_S)))
+        except Refused as e:
+            if e.reason == "declined":
+                self.declined_until[phone_id] = time.monotonic() + DECLINED_BACKOFF_S
+            raise
+        finally:
+            on_code(None)
+        self.store.add(phone_id, key)
+        self.repair.discard(phone_id)
+        return key
+
+
+# -- the laptop's key store ------------------------------------------------------
+
+def config_dir() -> str:
+    """$ICEPERCH_CONFIG_DIR, else $XDG_CONFIG_HOME/iceperch, else ~/.config/iceperch."""
+    explicit = os.environ.get("ICEPERCH_CONFIG_DIR")
+    if explicit:
+        return explicit
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(base, "iceperch")
+
+
+class KeyStore:
+    """~/.config/iceperch/pairing.json (0600, directory 0700): this laptop's id and one key per paired phone.
+
+        {"laptop_id": "<hex>", "phones": {"<phone id>": {"key": "<hex>", "paired": <unix time>,
+                                                        "device": "iPhone15,2"}}}
+    """
+
+    FILE = "pairing.json"
+
+    def __init__(self, directory: str | None = None) -> None:
+        self.directory = directory or config_dir()
+        self.path = os.path.join(self.directory, self.FILE)
+        self._data = self._load()
+
+    def _load(self) -> dict:
+        try:
+            with open(self.path) as f:
+                data = json.load(f)
+        except FileNotFoundError:
+            data = {}
+        except (OSError, ValueError):
+            # Unreadable: start over (phones will ask to pair again) but keep the old file for a look.
+            try:
+                os.replace(self.path, self.path + ".bad")
+            except OSError:
+                pass
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        phones = data.get("phones") if isinstance(data.get("phones"), dict) else {}
+        try:
+            laptop_id = check_id(data.get("laptop_id"))
+        except PairingError:
+            laptop_id = None
+        return {"laptop_id": laptop_id, "phones": phones}
+
+    @property
+    def laptop_id(self) -> str:
+        if self._data["laptop_id"] is None:
+            self._data["laptop_id"] = new_id()
+            self._save()
+        return self._data["laptop_id"]
+
+    def key_for(self, phone_id: str) -> bytes | None:
+        entry = self._data["phones"].get(phone_id)
+        if not isinstance(entry, dict):
+            return None
+        try:
+            return from_hex(entry.get("key"), KEY_LEN, "key")
+        except PairingError:
+            return None
+
+    def phones(self) -> dict[str, dict]:
+        """Paired phones without their keys: {id: {"paired": t, "device": ...}}."""
+        return {pid: {k: v for k, v in e.items() if k != "key"} for pid, e in self._data["phones"].items()
+                if isinstance(e, dict)}
+
+    def add(self, phone_id: str, key: bytes) -> None:
+        _ = self.laptop_id
+        self._data["phones"][phone_id] = {"key": key.hex(), "paired": int(time.time())}
+        self._save()
+
+    def note_device(self, phone_id: str, device: str) -> None:
+        entry = self._data["phones"].get(phone_id)
+        if isinstance(entry, dict) and isinstance(device, str) and entry.get("device") != device[:40]:
+            entry["device"] = device[:40]
+            self._save()
+
+    def forget(self, phone_id: str) -> None:
+        if self._data["phones"].pop(phone_id, None) is not None:
+            self._save()
+
+    def _save(self) -> None:
+        os.makedirs(self.directory, mode=0o700, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".pairing-", dir=self.directory)
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w") as f:
+                json.dump(self._data, f, indent=1)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self.path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise

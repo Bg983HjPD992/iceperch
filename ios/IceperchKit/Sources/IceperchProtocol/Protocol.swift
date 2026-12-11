@@ -1,4 +1,4 @@
-// Wire format from PROTOCOL.md (v1). Mirrors linux/iceperch/protocol.py.
+// Wire format from PROTOCOL.md (proto 2). Mirrors linux/iceperch/protocol.py.
 //
 // Every message: magic "PC" | type u8 | flags u8 | length u32 BE | payload.
 
@@ -9,8 +9,8 @@ public enum Wire {
     public static let headerSize = 8
     public static let maxPayload = 16 * 1024 * 1024
     public static let port: UInt16 = 7341
-    /// Breaking changes only: a laptop refuses any other value (PROTOCOL.md).
-    public static let protoVersion = 1
+    /// Breaking changes only: a laptop refuses any other value (PROTOCOL.md). 2 = pairing and AUTH first.
+    public static let protoVersion = 2
     /// Additions a peer may ignore: 2 = CLIENT "rev", PAUSE/RESUME.
     public static let protoRev = 2
     public static let flagKeyframe: UInt8 = 0x01
@@ -26,6 +26,15 @@ public enum MessageType: UInt8, Sendable {
     case resume = 0x13
     case ping = 0x20
     case pong = 0x21
+    // Pairing and the per-connection proof (proto 2). Before AUTH the phone sends only HELLO, PING, PONG
+    // and the pairing replies.
+    case pairRequest = 0x30   // laptop → phone
+    case pairKey = 0x31       // phone → laptop
+    case pairReveal = 0x32    // laptop → phone
+    case pairOK = 0x33        // phone → laptop
+    case auth = 0x34          // laptop → phone
+    case authOK = 0x35        // phone → laptop
+    case refused = 0x36       // phone → laptop, then the phone closes
 }
 
 public struct Message: Equatable, Sendable {
@@ -71,6 +80,12 @@ public enum Encode {
         message(type, payload: info.jsonData())
     }
 
+    /// A small JSON object (pairing messages: strings and numbers only).
+    public static func object(_ type: MessageType, _ fields: [String: Any]) -> Data {
+        let data = (try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])) ?? Data("{}".utf8)
+        return message(type, payload: data)
+    }
+
     /// FRAME: u64 BE pts_us + one H.264 access unit in Annex B. Built in one buffer (no payload copy).
     public static func frame(ptsUs: UInt64, accessUnit: Data, keyframe: Bool) -> Data {
         let length = 8 + accessUnit.count
@@ -100,6 +115,14 @@ public enum Encode {
 // MARK: - Decoding
 
 public enum Decode {
+    /// A JSON object payload.
+    public static func object(_ payload: Data) throws -> [String: Any] {
+        guard let object = try? JSONSerialization.jsonObject(with: payload), let dict = object as? [String: Any] else {
+            throw ProtocolError.badJSON
+        }
+        return dict
+    }
+
     public static func u64(_ payload: Data) throws -> UInt64 {
         guard payload.count >= 8 else { throw ProtocolError.payloadTooShort }
         return payload.readBigEndianU64(at: payload.startIndex)

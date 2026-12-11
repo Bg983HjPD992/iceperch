@@ -1,9 +1,13 @@
-# Iceperch wire protocol — v1 (rev 2)
+# Iceperch wire protocol — proto 2 (rev 2)
 
 The contract between the iPhone app (server) and the Linux service (client).
 Both sides build against this file. Change it only in a commit that updates both sides,
-and bump `proto` when a change is not backward compatible. Compatible additions bump `rev` instead:
-laptops up to v1 refuse any `proto` other than 1, so `proto` stays 1 for as long as old laptops matter.
+and bump `proto` when a change is not backward compatible. Compatible additions bump `rev` instead.
+
+**proto 2** (1.1, V2-PLAN M4) puts pairing and a per-connection proof in front of everything: the phone
+says nothing about itself and sends no video until the laptop has shown it holds a key from pairing. See
+"Pairing and authentication". proto 1 (v1.0) had no authentication; proto 1 and proto 2 peers refuse each
+other with an "update" message (see "Old and new").
 
 ## Transport
 
@@ -11,8 +15,8 @@ laptops up to v1 refuse any `proto` other than 1, so `proto` stays 1 for as long
 - Device port: **7341**.
 - USB (v1): the laptop reaches the phone's port through usbmuxd
   (`libusbmuxd` / `pymobiledevice3` usbmux connect, or `iproxy 7341 7341` during development).
-- Wi-Fi (after v1): the phone advertises `_iceperch._tcp` over Bonjour; same port, same protocol,
-  plus the pairing/encryption layer described in SPEC.md.
+- Wi-Fi (2.0, M6): the phone advertises `_iceperch._tcp` over Bonjour; same port, same protocol,
+  plus an encryption layer on top of proto 2's pairing (to be specified in M6).
 - One client at a time. A second connection gets closed by the phone.
 
 ## Message framing
@@ -35,21 +39,43 @@ do not break older peers.
 
 | Type | Name        | Direction       | Payload |
 |-----:|-------------|-----------------|---------|
-| 0x01 | HELLO       | phone → laptop  | UTF-8 JSON, see below. Always the first message after connect. |
+| 0x01 | HELLO       | phone → laptop  | UTF-8 JSON `{proto, app, id, nonce}`. Always the first message after connect. |
 | 0x02 | FRAME       | phone → laptop  | u64 BE `pts_us` + one H.264 access unit in **Annex B** byte-stream format. `flags` bit 0 = keyframe (IDR). |
-| 0x03 | FORMAT      | phone → laptop  | Same JSON as HELLO; sent when camera, orientation, resolution or fps changes. Next FRAME is a keyframe. |
+| 0x03 | FORMAT      | phone → laptop  | UTF-8 JSON, see below. First right after AUTH_OK, then whenever camera, orientation, resolution or fps changes. Next FRAME is a keyframe. |
 | 0x10 | KEYFRAME_REQ| laptop → phone  | Empty. Phone sends an IDR as soon as possible. |
-| 0x11 | CLIENT      | laptop → phone  | UTF-8 JSON, see below. Sent right after HELLO, and again when its contents change. |
+| 0x11 | CLIENT      | laptop → phone  | UTF-8 JSON, see below. Sent right after the first FORMAT, and again when its contents change. |
 | 0x12 | PAUSE       | laptop → phone  | Empty (rev 2). No app is using the camera: stop sending FRAMEs. See "Pause". |
 | 0x13 | RESUME      | laptop → phone  | Empty (rev 2). An app opened the camera: send FRAMEs again, starting with an IDR. |
 | 0x20 | PING        | either          | u64 BE sender timestamp (µs, sender's monotonic clock). |
 | 0x21 | PONG        | either          | Echo of the PING payload. Used for round-trip / lag stats. |
+| 0x30 | PAIR_REQ    | laptop → phone  | JSON `{proto, id, name, commit}`: ask to pair. See "Pairing". |
+| 0x31 | PAIR_KEY    | phone → laptop  | JSON `{pub}`: the phone's X25519 public value. |
+| 0x32 | PAIR_REVEAL | laptop → phone  | JSON `{pub, nonce}`: the laptop's public value and nonce, matching `commit`. |
+| 0x33 | PAIR_OK     | phone → laptop  | JSON `{mac}`: the user tapped Pair; proves the phone derived the same key. |
+| 0x34 | AUTH        | laptop → phone  | JSON `{proto, id, nonce, mac}`: proof that the laptop holds the key. |
+| 0x35 | AUTH_OK     | phone → laptop  | JSON `{mac}`: the phone's proof; FORMAT follows. |
+| 0x36 | REFUSED     | phone → laptop  | JSON `{reason, retry_s?}`; the phone closes after sending it. |
 
-### HELLO / FORMAT JSON
+### HELLO JSON (proto 2)
 
 ```json
 {
-  "proto": 1,                  // breaking version; a laptop refuses anything else
+  "proto": 2,                  // breaking version; a laptop refuses anything else
+  "app": "0.2.0",
+  "id": "00112233445566778899aabbccddeeff",   // the phone's pairing id: 16 random bytes, hex
+  "nonce": "<64 hex digits>"   // 32 fresh random bytes for this connection
+}
+```
+
+Nothing else: a peer that has not passed AUTH learns no device model, camera or format.
+
+### FORMAT JSON
+
+The first FORMAT comes right after AUTH_OK and carries what HELLO carried in proto 1:
+
+```json
+{
+  "proto": 2,
   "rev": 2,                    // compatible additions; absent = 1 (phones before PAUSE/RESUME)
   "app": "0.1.0",
   "device": "iPhone15,2",
@@ -92,7 +118,7 @@ Fields may be added; receivers ignore unknown fields.
 ### Pause (rev 2)
 
 - The laptop watches who has its virtual camera open. With no app on it for 10 s it sends PAUSE; when an
-  app opens it, RESUME. It sends either only to a phone whose HELLO says `rev` ≥ 2.
+  app opens it, RESUME. It sends either only to a phone whose first FORMAT says `rev` ≥ 2.
 - Right after CLIENT, the laptop sends PAUSE or RESUME to say where things stand (PAUSE straight away if no
   app has had the camera open for 10 s, or ever since the laptop service started).
 - On PAUSE the phone stops encoding and sending FRAMEs but keeps its camera running, and keeps PINGing.
@@ -101,6 +127,84 @@ Fields may be added; receivers ignore unknown fields.
 - The phone shows a live indicator between RESUME and PAUSE. With a laptop that never sends them (rev 1),
   video is always going out, so the indicator is always on while connected.
 - Each connection starts unpaused; an older phone skips PAUSE/RESUME (unknown types) and keeps streaming.
+
+## Pairing and authentication (proto 2)
+
+Why: the phone's server listens on loopback, which every app on the phone shares, so "it came through the
+USB cable" proves nothing. Rationale, threat model and limits: PAIRING.md.
+
+Notation: `enc(x)` = u16 BE length of `x` + `x` (strings as UTF-8). Binary values in JSON are lowercase hex.
+Ids are 16 random bytes (32 hex digits); nonces 32 random bytes. SHA-256, HMAC-SHA256, HKDF-SHA256
+(RFC 5869) and X25519 (RFC 7748).
+
+### Every connection
+
+1. Phone → HELLO `{proto: 2, app, id: phone_id, nonce: np}`.
+2. The laptop answers at once (a PING is enough; a laptop with nothing to say must still send it), so the
+   phone can tell a proto 2 laptop from a proto 1 one (see "Old and new").
+3. Laptop with a key for `phone_id` → AUTH `{proto: 2, id: laptop_id, nonce: nl, mac}` with a fresh `nl` and
+   `mac = HMAC(key, "iceperch-auth-laptop" ‖ enc(phone_id) ‖ enc(laptop_id) ‖ enc(np) ‖ enc(nl))`.
+   Without one → pairing (below), then AUTH on the same connection.
+4. Phone: no key for `laptop_id` → REFUSED `unknown`; wrong `mac` → REFUSED `bad-mac`; then it closes.
+   Otherwise AUTH_OK `{mac}` with label `"iceperch-auth-phone"` instead (same fields), then FORMAT, then the
+   connection carries on as in proto 1 (KEYFRAME_REQ, CLIENT, PAUSE/RESUME, FRAMEs).
+5. Laptop: a wrong AUTH_OK `mac` means the peer is not the paired phone: close, use nothing from it.
+
+Before AUTH_OK the phone sends only HELLO, PING, PONG, PAIR_KEY, PAIR_OK and REFUSED, and skips everything
+it receives except PING, PAIR_REQ, PAIR_REVEAL and AUTH. A peer that sends neither AUTH nor PAIR_REQ within
+3 s is closed, so it cannot keep the one client slot.
+
+### Pairing
+
+On a connection whose HELLO names a phone the laptop has no key for (or one that answered REFUSED
+`unknown`/`bad-mac` earlier, see below):
+
+1. Laptop: new X25519 key pair (`priv_l`, `pub_l`), fresh nonce `nl`. → PAIR_REQ `{proto: 2, id: laptop_id,
+   name, commit}` with `name` = its hostname (≤ 255 UTF-8 bytes) and
+   `commit = SHA256("iceperch-commit-1" ‖ enc(pub_l) ‖ enc(nl))`.
+2. Phone: another prompt is up, or one ended less than 3 s ago → REFUSED `busy` with `retry_s: 3`. Otherwise
+   a new X25519 key pair → PAIR_KEY `{pub: pub_p}`.
+3. Laptop → PAIR_REVEAL `{pub: pub_l, nonce: nl}`.
+4. Phone: checks `commit` (a mismatch closes the connection). Both sides now compute
+   - `shared = X25519(own priv, other pub)` (an all-zero result is an error),
+   - `T = SHA256("iceperch-pair-1" ‖ enc(phone_id) ‖ enc(laptop_id) ‖ enc(name) ‖ enc(np) ‖ enc(nl) ‖ enc(pub_l) ‖ enc(pub_p))`
+     with `name` exactly as sent,
+   - `code = u32_be(HKDF(shared, salt T, info "iceperch code", 4 bytes)) mod 10000`, shown as 4 digits,
+   - `key = HKDF(shared, salt T, info "iceperch key", 32 bytes)`.
+   The laptop shows the code in a desktop notification and `iceperch status`; the phone shows
+   "Pair with <name>? Code NNNN. Tap Pair only if the computer shows the same code." (the name with
+   control and format characters removed, ≤ 63 characters).
+5. Pair → the phone stores `key` against `laptop_id` (Keychain) and sends PAIR_OK
+   `{mac: HMAC(key, "iceperch-pair-ok" ‖ T)}`; the laptop checks it and stores `key` against `phone_id`
+   (`~/.config/iceperch/pairing.json`, 0600). Cancel → REFUSED `declined`; no answer in 60 s → REFUSED
+   `timeout`. The laptop waits up to 65 s, PINGing every second meanwhile, as does the phone.
+6. The laptop continues with AUTH (step 3 of "Every connection").
+
+The key is never sent. The commitment means neither side can choose its public value after seeing the
+other's, so a go-between cannot steer the two codes to match (1 in 10 000 per attempt, and each attempt
+needs a tap on the phone).
+
+### REFUSED reasons
+
+| reason     | when | the laptop then |
+|------------|------|-----------------|
+| `busy`     | a prompt is up or just ended | retries after `retry_s` |
+| `declined` | Cancel on the phone | waits 30 s before asking that phone again |
+| `timeout`  | nobody answered in 60 s | asks again on the next connection |
+| `unknown`  | AUTH from a laptop the phone has no key for (e.g. Forget on the phone) | pairs on the next connection; keeps its old key until a new pairing replaces it |
+| `bad-mac`  | AUTH with the wrong key | as `unknown` |
+| `proto`    | PAIR_REQ/AUTH with a `proto` the phone doesn't speak | shows "update Iceperch on this computer" |
+
+The laptop never deletes a key because of a REFUSED: REFUSED is not authenticated, so it only switches the
+next connection to pairing, which needs a tap on the phone.
+
+### Old and new
+
+- A proto 1 laptop reads HELLO `proto: 2`, refuses it and closes without sending anything. The phone counts
+  connections closed before the laptop sent a byte; two within 10 s → status "Update Iceperch on the computer".
+- A proto 2 laptop that gets HELLO `proto: 1` (a v1.0 phone) closes and shows "the Iceperch app on the iPhone
+  is too old: update it from the App Store" in `iceperch status`, retrying every 5 s.
+- Any other `proto` in HELLO → "update Iceperch on this computer", likewise.
 
 ## Stream rules
 
@@ -124,7 +228,8 @@ Fields may be added; receivers ignore unknown fields.
 
 ## Test sender
 
-`linux/tools/fakephone` implements the phone side of this protocol on Linux
+`linux/tools/fakephone` implements the phone side of this protocol on Linux (pairing included: `--pair`,
+`--state`, `--bad-auth`, `--proto1`)
 (GStreamer `videotestsrc` → `x264enc tune=zerolatency bframes=0 key-int-max=60` → framer),
 listening on 127.0.0.1:7341. The service connects to it with `--connect tcp://127.0.0.1:7341`,
 so the whole laptop side can be built and tested before the iPhone app exists.

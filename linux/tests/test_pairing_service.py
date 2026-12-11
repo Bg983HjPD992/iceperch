@@ -1,0 +1,164 @@
+"""Pairing end to end (V2-PLAN M4): fakephone → receiver → output pipeline.
+
+- A new phone pairs (fakephone taps Pair) and is live within 3 s; next time it goes straight to AUTH.
+- A wrong key is refused by the phone and the laptop pairs again; a phone that can't prove the key gives no video.
+- Cancel on the phone: no video, `iceperch status` says so, the laptop doesn't ask again at once.
+- A proto 1 phone: "update the app" in the status, no video.
+- An unpaired peer gets HELLO with nothing about the phone, no video, and is dropped.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import stat
+import tempfile
+import time
+
+from iceperch import notify as NT
+from iceperch import pairing as PA
+from iceperch import protocol as P
+from iceperch.receiver import Receiver
+
+from .test_switching import SwitchingBase
+
+
+class PairingBase(SwitchingBase):
+    def setUp(self):
+        super().setUp()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.keys_dir = os.path.join(self.tmp.name, "laptop")
+        self.phone_state = os.path.join(self.tmp.name, "phone.json")
+
+    def connect_receiver(self) -> None:
+        self.auth = PA.LaptopAuth(PA.KeyStore(self.keys_dir), name="test-laptop")
+        self.receiver = Receiver(f"tcp://127.0.0.1:{self.port}", self.out, auth=self.auth)
+        self.receiver.start()
+
+    def wait_stats(self, pred, timeout: float) -> bool:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if pred(self.receiver.stats):
+                return True
+            time.sleep(0.05)
+        return False
+
+
+class PairsAndStreams(PairingBase):
+    def test_new_phone_pairs_then_authenticates_next_time(self):
+        self.connect_receiver()
+        self.settle_placeholder()
+        p = self.phone("--state", self.phone_state)
+        self.assertIsNotNone(self.rec.wait_live(3.0, after=p.ready_at), self.dump_phone_logs())
+        self.assertIn("paired with 'test-laptop'", p.log_text())
+        path = os.path.join(self.keys_dir, PA.KeyStore.FILE)
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(os.stat(self.keys_dir).st_mode), 0o700)
+        with open(self.phone_state) as f:
+            phone_id = json.load(f)["id"]
+        self.assertIsNotNone(PA.KeyStore(self.keys_dir).key_for(phone_id))
+
+        # The phone goes away and comes back (same id and keys): AUTH only, no second prompt.
+        p.kill()
+        time.sleep(0.5)
+        p2 = self.phone("--state", self.phone_state, "--pair", "decline")
+        self.assertIsNotNone(self.rec.wait_live(3.0, after=p2.ready_at), self.dump_phone_logs())
+        self.assertNotIn("PAIR prompt", p2.log_text())
+        self.assertIn("AUTH from laptop", p2.log_text())
+        self.assert_output_invariants()
+
+    def test_pairing_code_is_shown_while_the_phone_asks(self):
+        self.connect_receiver()
+        self.settle_placeholder()
+        p = self.phone("--pair-delay", "2")
+        self.assertTrue(self.wait_stats(lambda s: s.state == "pairing" and s.pair_code, 3.0))
+        code = self.receiver.stats.pair_code
+        self.assertRegex(code, r"^\d{4}$")
+        self.assertIn(f"code {code}", p.log_text())  # the phone's prompt shows the same code
+        notes = NT.NotificationPolicy().update(0.0, state="pairing", pair_code=code)
+        self.assertEqual([n.key for n in notes], ["pair"])
+        self.assertIn(code, notes[0].summary)
+        self.assertIsNotNone(self.rec.wait_live(4.0, after=p.ready_at), self.dump_phone_logs())
+        self.assertIsNone(self.receiver.stats.pair_code)
+
+
+class Refusals(PairingBase):
+    def test_wrong_key_is_refused_then_pairs_again(self):
+        store = PA.KeyStore(self.keys_dir)
+        phone_id = PA.new_id()
+        store.add(phone_id, b"\x01" * 32)
+        with open(self.phone_state, "w") as f:
+            json.dump({"id": phone_id, "laptops": {store.laptop_id: {"key": ("02" * 32), "name": "x"}}}, f)
+        self.connect_receiver()
+        self.settle_placeholder()
+        p = self.phone("--state", self.phone_state)
+        self.assertIsNotNone(self.rec.wait_live(4.0, after=p.ready_at), self.dump_phone_logs())
+        log = p.log_text()
+        self.assertIn("REFUSED bad-mac", log)
+        self.assertLess(log.index("REFUSED bad-mac"), log.index("paired with"))
+        self.assertNotEqual(PA.KeyStore(self.keys_dir).key_for(phone_id), b"\x01" * 32)
+
+    def test_phone_that_cannot_prove_the_key_gives_no_video(self):
+        self.connect_receiver()
+        self.settle_placeholder()
+        p = self.phone("--state", self.phone_state)
+        self.assertIsNotNone(self.rec.wait_live(3.0, after=p.ready_at))
+        p.kill()
+        time.sleep(2.5)  # hold, then placeholder
+        t = time.monotonic()
+        self.phone("--state", self.phone_state, "--bad-auth")
+        self.assertIsNone(self.rec.wait_live(3.0, after=t), "video from a phone that failed AUTH")
+        self.assertIn("could not prove", self.receiver.stats.last_error)
+
+    def test_cancel_on_the_phone(self):
+        self.connect_receiver()
+        self.settle_placeholder()
+        p = self.phone("--pair", "decline")
+        self.assertTrue(self.wait_stats(lambda s: "cancelled" in s.waiting_reason, 3.0),
+                        self.receiver.stats.waiting_reason)
+        self.assertIsNone(self.rec.wait_live(2.0, after=p.ready_at))
+        time.sleep(3.0)
+        self.assertEqual(p.log_text().count("PAIR prompt"), 1, "asked again straight after Cancel")
+        self.assertEqual(PA.KeyStore(self.keys_dir).phones(), {})
+
+    def test_proto_1_phone_is_told_to_update(self):
+        self.connect_receiver()
+        self.settle_placeholder()
+        p = self.phone("--proto1")
+        self.assertTrue(self.wait_stats(lambda s: s.waiting_reason == PA.PHONE_TOO_OLD, 3.0),
+                        self.receiver.stats.waiting_reason)
+        self.assertIsNone(self.rec.wait_live(1.0, after=p.ready_at))
+        self.assertEqual(self.receiver.stats.state, "waiting")
+
+
+class UnpairedPeer(PairingBase):
+    def test_gets_only_hello_and_is_dropped(self):
+        self.phone()
+        sock = socket.create_connection(("127.0.0.1", self.port), timeout=0.2)
+        reader = P.MessageReader()
+        seen, start, closed_at = [], time.monotonic(), None
+        while time.monotonic() - start < 6:
+            try:
+                data = sock.recv(65536)
+            except socket.timeout:
+                continue
+            if not data:
+                closed_at = time.monotonic() - start
+                break
+            reader.feed(data)
+            seen += [(m.type, m.payload) for m in reader]
+        sock.close()
+        types = [t for t, _ in seen]
+        self.assertEqual(types[0], P.MsgType.HELLO)
+        self.assertEqual(set(P.parse_json(seen[0][1])), {"proto", "app", "id", "nonce"})
+        self.assertTrue(set(types[1:]) <= {P.MsgType.PING}, types)
+        self.assertIsNotNone(closed_at, "an unpaired, silent peer kept the slot")
+        self.assertLess(closed_at, 4.0)
+
+
+if __name__ == "__main__":
+    import unittest
+
+    unittest.main()

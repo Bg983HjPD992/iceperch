@@ -1,0 +1,179 @@
+import CryptoKit
+import Foundation
+import Testing
+@testable import IceperchProtocol
+
+/// The same fixed vectors as linux/tests/test_pairing.py: both sides must compute identical bytes.
+enum Vectors {
+    static let laptopPriv = Data(1...32)
+    static let phonePriv = Data(101...132)
+    static let phoneID = "00112233445566778899aabbccddeeff"
+    static let laptopID = "ffeeddccbbaa99887766554433221100"
+    static let name = "latitude"
+    static let phoneNonce = Data(repeating: 0xA5, count: 32)
+    static let laptopNonce = Data(repeating: 0x5A, count: 32)
+    static let authNonce = Data(repeating: 0x3C, count: 32)
+
+    static let laptopPub = "07a37cbc142093c8b755dc1b10e86cb426374ad16aa853ed0bdfc0b2b86d1c7c"
+    static let phonePub = "5714769d116bf76436ae74bc793d2c30ad1903c59ac5273805c7e2698b410c36"
+    static let shared = "c9ea6a3f79a000b60b076d4afc990b272f3f0b5aaa3f0b8713c209273e363863"
+    static let commit = "cc1bf1c8c342414d9d662ed9fe1fbdf3b9f8382ca5ad0b4b4c97d24403ee2fe8"
+    static let transcript = "39f55a65dfdf5b1597ccd7bf561efaa7474df917c491af52e46cbc56ff25cd8c"
+    static let code = "6061"
+    static let key = "f77eebce55aaeead751e34914ea82b534fd81fd065586b8bdafb9ad6b5eb6aa3"
+    static let pairOKMac = "7f8d980037d1f5bd2e8f0871fff78c17d0477950acb33792ed4346cc992b790c"
+    static let authLaptop = "2d20610ad8f8b9b505a080d11df9f43b811bb78f71c18f498ef9d139240192ef"
+    static let authPhone = "998775febd17316251e3dda34b35dce59124cf9810acb165c7bf82b034482b1e"
+
+    static func bytes(_ hex: String) -> Data { Data(hex: hex, count: hex.count / 2)! }
+}
+
+@Suite struct PairingCryptoTests {
+    @Test func matchesPythonVectors() throws {
+        let laptop = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: Vectors.laptopPriv)
+        let phone = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: Vectors.phonePriv)
+        #expect(laptop.publicKey.rawRepresentation.hex == Vectors.laptopPub)
+        #expect(phone.publicKey.rawRepresentation.hex == Vectors.phonePub)
+        let shared = try PairingCrypto.sharedSecret(phone, laptop.publicKey.rawRepresentation)
+        #expect(shared.hex == Vectors.shared)
+        #expect(PairingCrypto.commitment(laptopPub: Vectors.bytes(Vectors.laptopPub),
+                                         laptopNonce: Vectors.laptopNonce).hex == Vectors.commit)
+        let t = PairingCrypto.transcript(phoneID: Vectors.phoneID, laptopID: Vectors.laptopID, name: Vectors.name,
+                                         phoneNonce: Vectors.phoneNonce, laptopNonce: Vectors.laptopNonce,
+                                         laptopPub: Vectors.bytes(Vectors.laptopPub),
+                                         phonePub: Vectors.bytes(Vectors.phonePub))
+        #expect(t.hex == Vectors.transcript)
+        #expect(PairingCrypto.code(shared: shared, transcript: t) == Vectors.code)
+        let key = PairingCrypto.key(shared: shared, transcript: t)
+        #expect(key.hex == Vectors.key)
+        #expect(PairingCrypto.pairOKMac(key: key, transcript: t).hex == Vectors.pairOKMac)
+        let laptopMac = PairingCrypto.authMac(key: key, role: "laptop", phoneID: Vectors.phoneID,
+                                              laptopID: Vectors.laptopID, phoneNonce: Vectors.phoneNonce,
+                                              laptopNonce: Vectors.authNonce)
+        #expect(laptopMac.hex == Vectors.authLaptop)
+        let phoneMac = PairingCrypto.authMac(key: key, role: "phone", phoneID: Vectors.phoneID,
+                                             laptopID: Vectors.laptopID, phoneNonce: Vectors.phoneNonce,
+                                             laptopNonce: Vectors.authNonce)
+        #expect(phoneMac.hex == Vectors.authPhone)
+    }
+
+    @Test func lowOrderPointIsRefused() {
+        let phone = Curve25519.KeyAgreement.PrivateKey()
+        #expect(throws: (any Error).self) { try PairingCrypto.sharedSecret(phone, Data(count: 32)) }
+    }
+
+    @Test func displayNameDropsControlAndFormatCharacters() {
+        #expect(PairingCrypto.displayName("lap\u{0}top\n\u{202E} evil") == "laptop evil")
+        #expect(PairingCrypto.displayName(String(repeating: "x", count: 300)).count == 63)
+        #expect(PairingCrypto.displayName("\u{0}") == "computer")
+    }
+}
+
+@Suite struct PhoneHandshakeTests {
+    var keys: [String: Data] = [:]
+
+    func handshake(keys: [String: Data] = [:]) -> PhoneHandshake {
+        PhoneHandshake(phoneID: Vectors.phoneID, nonce: Vectors.phoneNonce, keyFor: { keys[$0] },
+                       makePrivateKey: { try! .init(rawRepresentation: Vectors.phonePriv) })
+    }
+
+    func message(_ type: MessageType, _ fields: [String: Any]) -> Message {
+        var reader = MessageReader()
+        reader.feed(Encode.object(type, fields))
+        return try! reader.next()!
+    }
+
+    func sent(_ action: PhoneHandshake.Action?) -> (MessageType?, [String: Any]) {
+        guard case .send(let data)? = action else { return (nil, [:]) }
+        var reader = MessageReader()
+        reader.feed(data)
+        let m = try! reader.next()!
+        return (m.knownType, try! Decode.object(m.payload))
+    }
+
+    func refusal(_ actions: [PhoneHandshake.Action]) -> String? {
+        guard case .refuse(let data)? = actions.first else { return nil }
+        var reader = MessageReader()
+        reader.feed(data)
+        return try! Decode.object(reader.next()!.payload)["reason"] as? String
+    }
+
+    var pairRequest: Message {
+        message(.pairRequest, ["proto": 2, "id": Vectors.laptopID, "name": Vectors.name, "commit": Vectors.commit])
+    }
+
+    var reveal: Message {
+        message(.pairReveal, ["pub": Vectors.laptopPub, "nonce": Vectors.laptopNonce.hex])
+    }
+
+    var auth: Message {
+        message(.auth, ["proto": 2, "id": Vectors.laptopID, "nonce": Vectors.authNonce.hex, "mac": Vectors.authLaptop])
+    }
+
+    @Test func helloSaysNothingAboutThePhone() throws {
+        var reader = MessageReader()
+        reader.feed(handshake().hello(app: "0.2.0"))
+        let hello = try Decode.object(reader.next()!.payload)
+        #expect(Set(hello.keys) == ["proto", "app", "id", "nonce"])
+        #expect(hello["proto"] as? Int == 2)
+    }
+
+    @Test func pairsThenAuthenticatesWithTheVectors() throws {
+        let h = handshake()
+        let keyReply = sent(try h.handle(pairRequest, promptAllowed: { true }).first)
+        #expect(keyReply.0 == .pairKey)
+        #expect(keyReply.1["pub"] as? String == Vectors.phonePub)
+        #expect(h.isPairing)
+        #expect(try h.handle(reveal, promptAllowed: { true }) == [.prompt(name: "latitude", code: Vectors.code)])
+        #expect(h.isPrompting)
+        let (laptop, ok) = try #require(h.answer(accept: true))
+        #expect(laptop?.key.hex == Vectors.key)
+        #expect(laptop?.id == Vectors.laptopID)
+        let okReply = sent(ok)
+        #expect(okReply.0 == .pairOK)
+        #expect(okReply.1["mac"] as? String == Vectors.pairOKMac)
+
+        // AUTH, now with the key the app would have stored.
+        let stored = handshake(keys: [Vectors.laptopID: laptop!.key])
+        let actions = try stored.handle(auth, promptAllowed: { true })
+        #expect(sent(actions.first).1["mac"] as? String == Vectors.authPhone)
+        #expect(actions.last == .authenticated(laptopID: Vectors.laptopID))
+        #expect(stored.authenticatedLaptop == Vectors.laptopID)
+    }
+
+    @Test func unknownLaptopAndWrongKeyAreRefused() throws {
+        #expect(refusal(try handshake().handle(auth, promptAllowed: { true })) == "unknown")
+        let wrong = handshake(keys: [Vectors.laptopID: Data(repeating: 7, count: 32)])
+        #expect(refusal(try wrong.handle(auth, promptAllowed: { true })) == "bad-mac")
+        #expect(wrong.authenticatedLaptop == nil)
+    }
+
+    @Test func busyWhilePromptNotAllowed() throws {
+        #expect(refusal(try handshake().handle(pairRequest, promptAllowed: { false })) == "busy")
+    }
+
+    @Test func revealMustMatchCommitment() throws {
+        let h = handshake()
+        _ = try h.handle(pairRequest, promptAllowed: { true })
+        let other = message(.pairReveal, ["pub": Vectors.phonePub, "nonce": Vectors.laptopNonce.hex])
+        #expect(throws: PairingError.self) { try h.handle(other, promptAllowed: { true }) }
+    }
+
+    @Test func cancelAndTimeoutRefuse() throws {
+        for (timedOut, reason) in [(false, "declined"), (true, "timeout")] {
+            let h = handshake()
+            _ = try h.handle(pairRequest, promptAllowed: { true })
+            _ = try h.handle(reveal, promptAllowed: { true })
+            let (laptop, action) = try #require(h.answer(accept: false, timedOut: timedOut))
+            #expect(laptop == nil)
+            #expect(refusal([action]) == reason)
+            #expect(h.answer(accept: true) == nil)  // only one answer
+        }
+    }
+
+    @Test func otherMessagesBeforeAuthAreSkipped() throws {
+        let h = handshake()
+        #expect(try h.handle(Message(type: MessageType.keyframeRequest.rawValue), promptAllowed: { true }).isEmpty)
+        #expect(try h.handle(Message(type: MessageType.resume.rawValue), promptAllowed: { true }).isEmpty)
+    }
+}

@@ -14,7 +14,18 @@ system usbmuxd, using the Linux service's own stdlib modules (linux/iceperch/pro
   phoneprobe --pause 5 -t 25     5 PAUSE/RESUME cycles (rev 2 phones): frames stop within 0.3 s, PINGs go
                                  on, and video restarts with a keyframe; reports RESUME -> keyframe time
 
-Like the laptop it sends KEYFRAME_REQ after HELLO, PINGs every 1 s and answers PINGs with PONG.
+Proto 2 (pairing, PROTOCOL.md): like the laptop, phoneprobe proves it holds a key before the phone says
+anything, and pairs first if it has none (the phone shows "Pair with phoneprobe? Code NNNN"; tap Pair if
+it matches the code printed here). Its keys live in ~/.config/iceperch-probe/ (--keys DIR), apart from the
+laptop service's. Pairing needs the `cryptography` package: on the Mac, run it with a venv's python
+(python3 -m venv ~/.venvs/iceperch-probe && ~/.venvs/iceperch-probe/bin/pip install cryptography).
+
+  phoneprobe --no-key            connect without pairing or AUTH: the phone must send only HELLO {proto, app,
+                                 id, nonce} (and PINGs), no FORMAT or FRAME, and drop us within ~3 s
+  phoneprobe --wrong-key         AUTH with a corrupted key: the phone must refuse it (bad-mac)
+  phoneprobe --forget            forget phoneprobe's keys first: pairs again
+
+Like the laptop it sends KEYFRAME_REQ after FORMAT, PINGs every 1 s and answers PINGs with PONG.
 Exit status 0 = no protocol problems found, 1 = problems (listed), 2 = could not connect.
 """
 
@@ -23,14 +34,20 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import socket
 import sys
+import tempfile
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "linux"))
 
+from iceperch import pairing as PA  # noqa: E402
 from iceperch import protocol as P  # noqa: E402
 from iceperch import usbmux  # noqa: E402
+
+PROBE_KEYS = os.path.join(os.path.expanduser("~"), ".config", "iceperch-probe")
+UNAUTH_DROP_WITHIN_S = 4.0  # the phone frees the slot of a peer that neither AUTHs nor pairs (3 s + slack)
 
 NAL_NAMES = {1: "slice", 5: "IDR", 6: "SEI", 7: "SPS", 8: "PPS", 9: "AUD"}
 # SPS VUI (primaries, transfer, matrix) per CLIENT matrix (PROTOCOL.md). 601 may be written as matrix 5 or 6.
@@ -228,16 +245,115 @@ def check_second_client(args) -> str | None:
     return None
 
 
+def check_no_key(args) -> int:
+    """An unpaired peer gets HELLO with nothing about the phone, no FORMAT, no video, and is dropped."""
+    sock = connect(args)
+    reader = P.MessageReader()
+    problems = []
+    start = time.monotonic()
+    seen = []
+    sock.settimeout(0.2)
+    closed_at = None
+    while time.monotonic() - start < UNAUTH_DROP_WITHIN_S + 2:
+        try:
+            data = sock.recv(65536)
+        except socket.timeout:
+            continue
+        except OSError:
+            data = b""
+        if not data:
+            closed_at = time.monotonic() - start
+            break
+        reader.feed(data)
+        for msg in reader:
+            name = P.MsgType(msg.type).name if msg.type in P.MsgType._value2member_map_ else hex(msg.type)
+            seen.append(name)
+            if msg.type == P.MsgType.HELLO:
+                hello = P.parse_json(msg.payload)
+                print(f"{time.monotonic() - start:6.2f}s HELLO {json.dumps(hello)}")
+                extra = set(hello) - {"proto", "app", "id", "nonce"}
+                if extra:
+                    problems.append(f"HELLO before AUTH tells an unpaired peer: {sorted(extra)}")
+                if hello.get("proto") != P.PROTO_VERSION:
+                    problems.append(f"HELLO proto {hello.get('proto')} != {P.PROTO_VERSION}")
+            elif msg.type not in (P.MsgType.PING,):
+                problems.append(f"unpaired peer received {name}")
+    sock.close()
+    if closed_at is None:
+        problems.append(f"phone kept an unpaired, silent peer for over {UNAUTH_DROP_WITHIN_S + 2:.0f} s")
+    else:
+        print(f"phone closed the unpaired connection after {closed_at:.1f} s; received: {', '.join(seen)}")
+        if closed_at > UNAUTH_DROP_WITHIN_S:
+            problems.append(f"unpaired peer kept {closed_at:.1f} s (want < {UNAUTH_DROP_WITHIN_S:.0f} s)")
+    for p in problems:
+        print(f"PROBLEM: {p}")
+    print(f"{len(problems)} problem(s)" if problems else "no problems")
+    return 1 if problems else 0
+
+
+def authenticate(args, sock: socket.socket, reader: P.MessageReader) -> dict:
+    """The laptop's handshake (pairing if needed). Returns the FORMAT that follows AUTH_OK."""
+    keys_dir = args.keys
+    if args.wrong_key:
+        # Corrupt a throwaway copy: the real keys must keep working for the next run.
+        keys_dir = os.path.join(tempfile.mkdtemp(prefix="phoneprobe-wrong-"), "keys")
+        if os.path.isdir(args.keys):
+            shutil.copytree(args.keys, keys_dir)
+    store = PA.KeyStore(keys_dir)
+    if args.forget:
+        for phone_id in list(store.phones()):
+            store.forget(phone_id)
+        print("forgot phoneprobe's keys: pairing again")
+    if args.wrong_key:
+        for phone_id in list(store.phones()):
+            store.add(phone_id, bytes(32))
+    auth = PA.LaptopAuth(store, name="phoneprobe")
+
+    def on_code(code):
+        if code:
+            print(f"PAIRING: the phone should ask 'Pair with phoneprobe?' and show code {code}. Tap Pair if it "
+                  "matches (or Cancel to test that).", flush=True)
+
+    t0 = time.monotonic()
+    phone_id, fmt = auth.handshake(sock, reader, on_code=on_code)
+    print(f"authenticated phone {phone_id[:8]}… in {(time.monotonic() - t0) * 1000:.0f} ms")
+    return fmt
+
+
 def probe(args) -> int:
+    if args.no_key:
+        return check_no_key(args)
     problems: list[str] = []
     sock = connect(args)
-    sock.settimeout(0.1)
     reader = P.MessageReader()
+    try:
+        fmt = authenticate(args, sock, reader)
+    except PA.Refused as e:
+        print(f"phone refused: {e.reason} ({e})")
+        if args.wrong_key and e.reason == "bad-mac":
+            print("no problems (a wrong key is refused)")
+            return 0
+        return 1
+    except (P.ProtocolError, TimeoutError, OSError) as e:
+        print(f"PROBLEM: handshake failed: {e}")
+        return 1
+    if args.wrong_key:
+        print("PROBLEM: the phone accepted a wrong key")
+        return 1
+    sock.settimeout(0.1)
     out = open(args.out, "wb") if args.out else None
 
     start = time.monotonic()
-    first = True
-    hello: dict | None = None
+    first = False  # the handshake read HELLO
+    # The FORMAT right after AUTH_OK is what HELLO carried in proto 1: check it the same way.
+    hello: dict | None = fmt
+    print(f"  0.00s FORMAT (after AUTH_OK) {json.dumps(fmt)}")
+    for key in ("proto", "app", "device", "camera", "orientation", "width", "height", "fps", "codec", "bitrate"):
+        if key not in fmt:
+            problems.append(f"FORMAT after AUTH lacks '{key}'")
+    if fmt.get("proto") != P.PROTO_VERSION:
+        problems.append(f"FORMAT proto {fmt.get('proto')} != {P.PROTO_VERSION}")
+    sock.sendall(P.pack(P.MsgType.KEYFRAME_REQ))  # what the laptop does
     pings_from_phone: list[float] = []
     rtts_ms: list[float] = []
     frames = keyframes = gated = 0
@@ -326,18 +442,11 @@ def probe(args) -> int:
                     first = False
                     if msg.type != P.MsgType.HELLO:
                         problem(f"first message is type 0x{msg.type:02x}, not HELLO")
-                if msg.type in (P.MsgType.HELLO, P.MsgType.FORMAT):
+                if msg.type == P.MsgType.HELLO:
+                    problem("second HELLO after the handshake")
+                elif msg.type == P.MsgType.FORMAT:
                     info = P.parse_json(msg.payload)
-                    name = "HELLO" if msg.type == P.MsgType.HELLO else "FORMAT"
-                    print(f"{t:6.2f}s {name} {json.dumps(info)}")
-                    if msg.type == P.MsgType.HELLO:
-                        hello = info
-                        for key in ("proto", "app", "device", "camera", "orientation", "width", "height",
-                                    "fps", "codec", "bitrate"):
-                            if key not in info:
-                                problem(f"HELLO lacks '{key}'")
-                        if info.get("proto") != P.PROTO_VERSION:
-                            problem(f"HELLO proto {info.get('proto')} != {P.PROTO_VERSION}")
+                    print(f"{t:6.2f}s FORMAT {json.dumps(info)}")
                     sock.sendall(P.pack(P.MsgType.KEYFRAME_REQ))  # what the laptop does
                     gated = 0
                     print(f"{t:6.2f}s -> KEYFRAME_REQ")
@@ -513,6 +622,10 @@ def main() -> int:
                     help="send CLIENT with these colour matrices, spread over the run, and check the VUI")
     ap.add_argument("--pause", type=int, default=0, metavar="N", help="N PAUSE/RESUME cycles over the run")
     ap.add_argument("--slow", type=float, metavar="MBPS", help="read at most this many Mbit/s (backpressure test)")
+    ap.add_argument("--keys", default=PROBE_KEYS, metavar="DIR", help="phoneprobe's pairing keys (default %(default)s)")
+    ap.add_argument("--no-key", action="store_true", help="check what an unpaired peer gets: HELLO only, then dropped")
+    ap.add_argument("--wrong-key", action="store_true", help="AUTH with a wrong key: the phone must refuse it")
+    ap.add_argument("--forget", action="store_true", help="forget phoneprobe's keys first (pairs again)")
     args = ap.parse_args()
     try:
         return probe(args)

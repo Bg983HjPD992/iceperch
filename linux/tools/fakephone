@@ -11,7 +11,19 @@ Simulations:
   SIGUSR1            toggle "hot" mode: 1920x1080 <-> 1280x720 (FORMAT + IDR, like the phone's heat step-down)
   SIGUSR2            flip camera rear <-> front (different picture, FORMAT + IDR)
   --pattern NAME     videotestsrc pattern for both cameras (e.g. smpte75: 75% bars, no clipping, for colour checks)
-  --old              behave like a v1 phone: no "rev" in HELLO, ignore CLIENT, PAUSE and RESUME
+  --old              behave like a rev 1 phone: no "rev" in FORMAT, ignore CLIENT, PAUSE and RESUME
+  --proto1           behave like a v1 phone (proto 1): full HELLO at once, no pairing or AUTH
+                     (a proto 2 laptop must refuse it)
+
+Pairing (PROTOCOL.md "Pairing and authentication", proto 2): every connection starts with HELLO {proto, id,
+nonce}; video only after the laptop's AUTH checks out. A laptop without a key for this phone gets PAIR_REQ
+answered as `--pair` says (the stand-in for the user's tap):
+  --pair accept      tap Pair (default), after --pair-delay S
+  --pair decline     tap Cancel
+  --pair ignore      never tap (the phone gives up after 60 s, or --pair-timeout S)
+  --state FILE       keep the phone's id and its paired laptops' keys in FILE (JSON), so a test can give it a
+                     key, a wrong key or none; default: in memory, a new id per run
+  --bad-auth         answer a good AUTH with a wrong AUTH_OK (an impostor phone)
 
 CLIENT {"matrix": "bt601"|"bt709"} switches the stream's colour matrix (and its SPS VUI) from the next IDR,
 like the phone: BT.601 is tagged as the phone tags it (matrix 601, SMPTE 170M primaries, BT.709 transfer).
@@ -22,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import json
 import logging
 import os
 import signal
@@ -38,9 +51,14 @@ gi.require_version("Gst", "1.0")
 gi.require_version("GstVideo", "1.0")
 from gi.repository import GLib, Gst, GstVideo  # noqa: E402
 
+from iceperch import pairing as PA  # noqa: E402
 from iceperch import protocol as P  # noqa: E402
 
 log = logging.getLogger("fakephone")
+
+AUTH_DEADLINE_S = 3.0  # an unauthenticated laptop must send AUTH or PAIR_REQ within this, or lose the slot
+PROMPT_GAP_S = 3.0     # after a prompt ends unpaired, the next PAIR_REQ within this is refused "busy"
+PAIR_TIMEOUT_S = 60.0  # the prompt gives up after this
 
 PATTERNS = {"rear": "smpte", "front": "colors"}  # both cheap to generate at 1080p
 # GStreamer colorimetry (range:matrix:transfer:primaries) per CLIENT matrix: the phone's 601 is SPS VUI 6/1/6
@@ -63,13 +81,87 @@ class Client:
         self.frames_sent = 0
         self.frames_dropped = 0
         self.rtt_us: int | None = None
+        self.close_after_send = False  # REFUSED is queued: close once it is out
         self.paused = False  # PROTOCOL.md PAUSE/RESUME
+        self.authed = phone.args.proto1  # proto 2: no video, no FORMAT until AUTH checks out
+        self.nonce = PA.new_nonce()
+        self.pairing: PA.PhonePairing | None = None
+        self.prompt_timer: threading.Timer | None = None
 
     def start(self) -> None:
         sock_opts(self.sock)
-        self.send_control(P.pack_json(P.MsgType.HELLO, self.phone.format_info()))
+        if self.phone.args.proto1:
+            self.send_control(P.pack_json(P.MsgType.HELLO, {**self.phone.format_info(), "proto": 1}))
+        else:
+            self.send_control(P.pack_json(P.MsgType.HELLO, {"proto": P.PROTO_VERSION, "app": "fakephone",
+                                                            "id": self.phone.state.phone_id,
+                                                            "nonce": self.nonce.hex()}))
+            threading.Timer(AUTH_DEADLINE_S, self._auth_deadline).start()
         threading.Thread(target=self._sender, daemon=True, name="fp-send").start()
         threading.Thread(target=self._reader, daemon=True, name="fp-read").start()
+
+    # -- pairing and AUTH (proto 2) ----------------------------------------
+    def _auth_deadline(self) -> None:
+        if not self.authed and self.pairing is None and not self.closed:
+            self.close("no AUTH or PAIR_REQ in time")
+
+    def refuse(self, reason: str, **extra) -> None:
+        log.info("REFUSED %s", reason)
+        self.send_control(P.pack_json(P.MsgType.REFUSED, {"reason": reason, **extra}))
+        self.close_after_send = True
+        with self.cond:
+            self.cond.notify()
+
+    def _handshake(self, msg: P.Message) -> None:
+        if msg.type == P.MsgType.AUTH:
+            info = P.parse_json(msg.payload)
+            if info.get("proto") != P.PROTO_VERSION:
+                return self.refuse("proto")
+            laptop_id = PA.check_id(info.get("id"))
+            key = self.phone.state.key_for(laptop_id)
+            if key is None:
+                return self.refuse("unknown")
+            nonce = PA.from_hex(info.get("nonce"), PA.NONCE_LEN, "nonce")
+            ids = dict(phone_id=self.phone.state.phone_id, laptop_id=laptop_id, phone_nonce=self.nonce,
+                       laptop_nonce=nonce)
+            if not PA.macs_equal(PA.from_hex(info.get("mac"), 32, "mac"), PA.auth_mac(key, "laptop", **ids)):
+                return self.refuse("bad-mac")
+            mac = PA.auth_mac(key, "phone", **ids)
+            if self.phone.args.bad_auth:
+                mac = bytes(32)
+            log.info("AUTH from laptop %s: ok", laptop_id[:8])
+            self.send_control(P.pack_json(P.MsgType.AUTH_OK, {"mac": mac.hex()}))
+            self.send_control(P.pack_json(P.MsgType.FORMAT, self.phone.format_info()))
+            self.authed = True
+            self.phone.request_keyframe()
+        elif msg.type == P.MsgType.PAIR_REQ and self.pairing is None:
+            if self.phone.prompt_busy():
+                return self.refuse("busy", retry_s=PROMPT_GAP_S)
+            self.pairing = PA.PhonePairing(phone_id=self.phone.state.phone_id, phone_nonce=self.nonce,
+                                           request=P.parse_json(msg.payload))
+            self.send_control(P.pack_json(P.MsgType.PAIR_KEY, self.pairing.key_message()))
+        elif msg.type == P.MsgType.PAIR_REVEAL and self.pairing is not None and self.pairing.code is None:
+            code = self.pairing.reveal(P.parse_json(msg.payload))
+            log.info("PAIR prompt: pair with %r? code %s (answer: %s)", self.pairing.name, code,
+                     self.phone.args.pair)
+            self.phone.prompt_started()
+            if self.phone.args.pair == "ignore":
+                self.prompt_timer = threading.Timer(self.phone.args.pair_timeout, self._answer, args=("timeout",))
+            else:
+                self.prompt_timer = threading.Timer(self.phone.args.pair_delay, self._answer,
+                                                    args=(self.phone.args.pair,))
+            self.prompt_timer.start()
+
+    def _answer(self, answer: str) -> None:
+        if self.closed:
+            return
+        self.phone.prompt_ended()
+        if answer == "accept":
+            self.phone.state.add(self.pairing.laptop_id, self.pairing.key, self.pairing.name)
+            log.info("paired with %r", self.pairing.name)
+            self.send_control(P.pack_json(P.MsgType.PAIR_OK, self.pairing.ok_message()))
+        else:
+            self.refuse("declined" if answer == "decline" else "timeout")
 
     # -- queueing ---------------------------------------------------------
     def send_control(self, data: bytes) -> None:
@@ -79,7 +171,7 @@ class Client:
 
     def send_frame(self, data: bytes, keyframe: bool) -> None:
         with self.cond:
-            if self.closed or self.paused:
+            if self.closed or self.paused or not self.authed:
                 return
             frames_queued = sum(1 for _, droppable in self.queue if droppable)
             # PROTOCOL.md: send queue above ~0.5 s of video -> drop non-IDR until drained, then send an IDR.
@@ -104,6 +196,10 @@ class Client:
                 return
             self.closed = True
             self.cond.notify_all()
+        if self.prompt_timer is not None:
+            self.prompt_timer.cancel()
+            if self.pairing is not None and self.pairing.key is not None:
+                self.phone.prompt_ended()
         log.info("client %s closed (%s); sent %d frames, dropped %d",
                  self.addr, why, self.frames_sent, self.frames_dropped)
         try:
@@ -119,12 +215,22 @@ class Client:
         while True:
             with self.cond:
                 while not self.queue and not self.closed:
+                    if self.close_after_send:
+                        break
                     self.cond.wait(timeout=max(0.0, 1.0 - (time.monotonic() - last_ping)))
                     if time.monotonic() - last_ping >= 1.0:
                         break
                 if self.closed:
                     return
-                item = self.queue.popleft() if self.queue else None
+                if self.close_after_send and not self.queue:
+                    item = None
+                    closing = True
+                else:
+                    item = self.queue.popleft() if self.queue else None
+                    closing = False
+            if closing:
+                self.close("refused")
+                return
             now = time.monotonic()
             try:
                 if now - last_ping >= 1.0:
@@ -151,11 +257,16 @@ class Client:
             reader.feed(data)
             try:
                 for msg in reader:
+                    if msg.type == P.MsgType.PING:
+                        self.send_control(P.pack(P.MsgType.PONG, msg.payload))
+                        continue
+                    if not self.authed:
+                        # Before AUTH only the handshake counts (PROTOCOL.md); anything else is skipped.
+                        self._handshake(msg)
+                        continue
                     if msg.type == P.MsgType.KEYFRAME_REQ:
                         log.debug("KEYFRAME_REQ")
                         self.phone.request_keyframe()
-                    elif msg.type == P.MsgType.PING:
-                        self.send_control(P.pack(P.MsgType.PONG, msg.payload))
                     elif msg.type == P.MsgType.PONG:
                         self.rtt_us = P.monotonic_us() - P.unpack_u64(msg.payload)
                     elif msg.type == P.MsgType.CLIENT and not self.phone.args.old:
@@ -166,15 +277,19 @@ class Client:
                     elif msg.type in (P.MsgType.PAUSE, P.MsgType.RESUME) and not self.phone.args.old:
                         pause = msg.type == P.MsgType.PAUSE
                         log.info("%s", "PAUSE" if pause else "RESUME")
-                        if not pause and self.paused:
-                            self.phone.request_keyframe()  # first FRAME after RESUME is an IDR
+                        if not pause:
+                            # First FRAME after RESUME is an IDR, asked for on every RESUME as the app does:
+                            # the frames below are dropped until it comes. (Asking only after a PAUSE left
+                            # a RESUME that arrived just after the connection's first IDR with nothing to
+                            # wait for but the 2 s keyframe interval.)
+                            self.phone.request_keyframe()
                         with self.cond:
                             self.paused = pause
                             if pause:  # anything still queued would arrive after the PAUSE took effect
                                 self.queue = collections.deque(q for q in self.queue if not q[1])
                             else:
                                 self.dropping = True  # send nothing until the IDR
-            except P.ProtocolError as e:
+            except P.ProtocolError as e:  # PairingError included
                 self.close(f"protocol error: {e}")
                 return
 
@@ -192,6 +307,9 @@ class FakePhone:
         self.format_pending = False  # send FORMAT before the next keyframe
         self.last_caps: tuple[int, int] | None = None
         self.loop = GLib.MainLoop()
+        self.state = PhoneState(args.state)
+        self.prompt_open = False
+        self.prompt_ended_at = -1e9
 
         self.pipeline = Gst.parse_launch(
             f"videotestsrc name=src is-live=true pattern={self._pattern()} "
@@ -328,6 +446,20 @@ class FakePhone:
             client.start()
             self.request_keyframe()
 
+    def prompt_busy(self) -> bool:
+        with self.lock:
+            return self.prompt_open or time.monotonic() - self.prompt_ended_at < PROMPT_GAP_S
+
+    def prompt_started(self) -> None:
+        with self.lock:
+            self.prompt_open = True
+
+    def prompt_ended(self) -> None:
+        with self.lock:
+            if self.prompt_open:
+                self.prompt_open = False
+                self.prompt_ended_at = time.monotonic()
+
     def client_gone(self, client: Client) -> None:
         with self.lock:
             if self.client is client:
@@ -364,6 +496,33 @@ class FakePhone:
         return GLib.SOURCE_REMOVE
 
 
+class PhoneState:
+    """The phone's pairing id and its paired laptops' keys (the app keeps these in the Keychain)."""
+
+    def __init__(self, path: str | None) -> None:
+        self.path = path
+        data = {}
+        if path and os.path.exists(path):
+            with open(path) as f:
+                data = json.load(f)
+        self.phone_id = data.get("id") or PA.new_id()
+        self.laptops: dict = data.get("laptops") or {}
+        self._save()
+
+    def key_for(self, laptop_id: str) -> bytes | None:
+        entry = self.laptops.get(laptop_id)
+        return bytes.fromhex(entry["key"]) if entry else None
+
+    def add(self, laptop_id: str, key: bytes, name: str) -> None:
+        self.laptops[laptop_id] = {"key": key.hex(), "name": name}
+        self._save()
+
+    def _save(self) -> None:
+        if self.path:
+            with open(self.path, "w") as f:
+                json.dump({"id": self.phone_id, "laptops": self.laptops}, f)
+
+
 def sock_opts(sock: socket.socket) -> None:
     sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
@@ -390,7 +549,15 @@ def main() -> int:
     ap.add_argument("--stall-after", type=float, default=0.0, metavar="S")
     ap.add_argument("--exit-after", type=float, default=0.0, metavar="S")
     ap.add_argument("--pattern", help="videotestsrc pattern for both cameras (default: smpte rear, colors front)")
-    ap.add_argument("--old", action="store_true", help="act like a v1 phone (no rev; ignore CLIENT, PAUSE, RESUME)")
+    ap.add_argument("--old", action="store_true", help="act like a rev 1 phone (no rev; ignore CLIENT, PAUSE, RESUME)")
+    ap.add_argument("--proto1", action="store_true", help="act like a v1 (proto 1) phone: no pairing or AUTH")
+    ap.add_argument("--pair", choices=("accept", "decline", "ignore"), default="accept",
+                    help="how the stand-in user answers a pairing prompt (default accept)")
+    ap.add_argument("--pair-delay", type=float, default=0.0, metavar="S", help="answer the prompt after S seconds")
+    ap.add_argument("--pair-timeout", type=float, default=PAIR_TIMEOUT_S, metavar="S",
+                    help="an unanswered prompt gives up after S seconds (default 60)")
+    ap.add_argument("--state", metavar="FILE", help="keep the phone id and laptop keys here (JSON)")
+    ap.add_argument("--bad-auth", action="store_true", help="answer AUTH with a wrong AUTH_OK")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,

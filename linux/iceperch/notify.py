@@ -23,13 +23,14 @@ from dataclasses import dataclass, field
 log = logging.getLogger("iceperch.notify")
 
 APP_NOT_OPEN_AFTER_S = 5.0
-MIN_INTERVAL_S = {"connected": 60.0, "disconnected": 60.0, "hot": 600.0, "open-app": 0.0}
+MIN_INTERVAL_S = {"connected": 60.0, "disconnected": 60.0, "hot": 600.0, "open-app": 0.0, "pair": 0.0}
 CLICK_WAIT_S = 3600.0  # how long a shown notification can still be clicked
 
 
 CLICK_HINT = "Click for more information."
 HELP_URL = "https://iceperch.com/support/"
-HELP_ANCHOR = {"open-app": "app-not-open", "connected": "connected", "disconnected": "disconnected", "hot": "hot"}
+HELP_ANCHOR = {"open-app": "app-not-open", "connected": "connected", "disconnected": "disconnected", "hot": "hot",
+               "pair": "pairing"}
 
 
 @dataclass
@@ -57,12 +58,19 @@ class NotificationPolicy:
     _not_open_since: float | None = None
     _not_open_plug: object = None
     _told_plugs: set = field(default_factory=set)
+    _pair_code: str | None = None
     _last_sent: dict[str, float] = field(default_factory=dict)
 
     def update(self, now: float, *, state: str, waiting_reason: str = "", plug=None,
-               info: dict | None = None) -> list[Note]:
+               info: dict | None = None, pair_code: str | None = None) -> list[Note]:
         notes: list[Note] = []
         info = info or {}
+        # Pairing (M4): the code to compare with the phone's prompt, once per pairing attempt.
+        if pair_code and pair_code != self._pair_code:
+            notes.append(Note("pair", f"Pair iPhone: code {pair_code}",
+                              f"The iPhone asks whether to pair with this computer. Tap Pair on it only if it "
+                              f"shows {pair_code}."))
+        self._pair_code = pair_code
         if state == "connected" and self._state != "connected":
             what = ", ".join(x for x in (info.get("device"),
                                           f"{info['camera']} camera" if info.get("camera") else None) if x)

@@ -28,6 +28,20 @@ struct ContentView: View {
                 .ignoresSafeArea()
                 .opacity(0.6)  // a dimmed preview: enough to aim the phone
             if verticalSizeClass == .compact { landscape } else { portrait }
+            if let prompt = model.pairPrompt, verticalSizeClass == .compact {
+                // Landscape: the column is too narrow and the Dynamic Island may sit on either short edge,
+                // so the prompt is a centred card over the picture.
+                ZStack {
+                    Color.black.opacity(0.5).ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture { model.touched() }  // never flips, never answers
+                    PairPromptView(prompt: prompt, answer: model.answerPrompt)
+                        .padding(22)
+                        .frame(maxWidth: 420)
+                        .background(RoundedRectangle(cornerRadius: 28, style: .continuous).fill(Color(white: 0.13)))
+                }
+                .transition(.opacity)
+            }
             if showSetupCard {
                 SetupCard { showSetupCard = false }
                     .transition(.opacity)
@@ -45,7 +59,12 @@ struct ContentView: View {
             }
         }
         .animation(.easeOut(duration: 0.15), value: showSetupCard)
-        .sheet(isPresented: $showMenu) { MenuSheet() }
+        .animation(.easeOut(duration: 0.15), value: model.pairPrompt)
+        .sheet(isPresented: $showMenu) { MenuSheet(model: model) }
+        .onChange(of: model.pairPrompt) { _, prompt in
+            // The prompt must be seen: close the card and the menu over it.
+            if prompt != nil { showSetupCard = false; showMenu = false }
+        }
         // No dimming while the menu or the card is open: the user is reading it.
         .onChange(of: showMenu || showSetupCard) { _, open in model.setOverlayOpen(open) }
         .persistentSystemOverlays(.hidden)
@@ -59,12 +78,21 @@ struct ContentView: View {
             flipArea
             HStack(spacing: 0) {
                 micSlot
-                statusLine
-                    .frame(maxWidth: .infinity)
+                Group {
+                    // The centre slot turns into the pairing prompt while a laptop waits for an answer;
+                    // the bar grows to fit it.
+                    if let prompt = model.pairPrompt {
+                        PairPromptView(prompt: prompt, answer: model.answerPrompt)
+                            .padding(.vertical, 12)
+                    } else {
+                        statusLine
+                    }
+                }
+                .frame(maxWidth: .infinity)
                 menuButton
             }
             .padding(.horizontal, 10)
-            .frame(height: Self.barSize)
+            .frame(minHeight: Self.barSize)
             .background(barBackground.ignoresSafeArea(edges: .bottom))
             .contentShape(Rectangle())
             .onTapGesture { model.touched() }  // never flips
@@ -242,5 +270,40 @@ private struct PreviewView: UIViewRepresentable {
             super.layoutSubviews()
             previewLayer?.frame = bounds
         }
+    }
+}
+
+/// "Pair with <name>? Code 4821", Cancel / Pair (V2-PLAN.md M4). The code is what makes the tap safe: the
+/// phone cannot tell a laptop's request from one sent by another app on the phone, but only the real laptop
+/// shows the same code (in a notification and in `iceperch status`).
+struct PairPromptView: View {
+    let prompt: StreamServer.PairPrompt
+    let answer: (Bool) -> Void
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Text("Pair with “\(prompt.name)”?")
+                .font(.headline)
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+            Text("Code \(prompt.code)")
+                .font(.system(size: 30, weight: .bold, design: .rounded).monospacedDigit())
+                .accessibilityLabel("Code \(prompt.code.map(String.init).joined(separator: " "))")
+            Text("Tap Pair only if the computer shows the same code.")
+                .font(.caption)
+                .foregroundStyle(.gray)
+                .multilineTextAlignment(.center)
+            HStack(spacing: 12) {
+                Button("Cancel", role: .cancel) { answer(false) }
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+                Button("Pair") { answer(true) }
+                    .buttonStyle(.borderedProminent)
+            }
+            .controlSize(.large)
+            .padding(.top, 4)
+        }
+        .foregroundStyle(.white)
+        .shadow(color: .black, radius: 4)
     }
 }

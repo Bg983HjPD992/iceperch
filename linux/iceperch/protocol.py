@@ -1,4 +1,4 @@
-"""Wire format from PROTOCOL.md (v1). Shared by the service and tools/fakephone.
+"""Wire format from PROTOCOL.md (proto 2). Shared by the service and tools/fakephone.
 
 Every message: magic "PC" | type u8 | flags u8 | length u32 BE | payload.
 """
@@ -16,7 +16,7 @@ HEADER = struct.Struct(">2sBBI")
 HEADER_SIZE = HEADER.size  # 8
 MAX_PAYLOAD = 16 * 1024 * 1024
 DEFAULT_PORT = 7341
-PROTO_VERSION = 1   # breaking changes only: a peer refuses any other value
+PROTO_VERSION = 2   # breaking changes only: a peer refuses any other value. 2 = pairing and AUTH before anything
 PROTO_REV = 2       # additions both sides can ignore: 2 = CLIENT "rev", PAUSE/RESUME
 
 FLAG_KEYFRAME = 0x01
@@ -34,6 +34,14 @@ class MsgType(IntEnum):
     RESUME = 0x13
     PING = 0x20
     PONG = 0x21
+    # Pairing and the per-connection proof (proto 2): before them the phone sends only HELLO, PING and PONG.
+    PAIR_REQ = 0x30     # laptop -> phone
+    PAIR_KEY = 0x31     # phone -> laptop
+    PAIR_REVEAL = 0x32  # laptop -> phone
+    PAIR_OK = 0x33      # phone -> laptop
+    AUTH = 0x34         # laptop -> phone
+    AUTH_OK = 0x35      # phone -> laptop
+    REFUSED = 0x36      # phone -> laptop, then the phone closes
 
 
 class ProtocolError(Exception):

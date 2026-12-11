@@ -223,6 +223,7 @@ def build_snapshot(*, version: str, started_at: float, output, receiver, meter: 
             "rtt_ms": None if s.rtt_ms is None else round(s.rtt_ms, 2),
             "last_error": s.last_error,
             "waiting_reason": s.waiting_reason,
+            "pair_code": getattr(s, "pair_code", None),
         },
         "stream": {
             "mbps": r("bytes", 8 / 1e6) if s.state == "connected" else None,
@@ -281,6 +282,9 @@ def format_status(st: dict) -> str:
         else:
             lines.append(f"  stream   {_num(sm['mbps'])} Mbps, {_num(sm['fps_received'])} fps received, "
                          f"{_num(sm['fps_decoded'])} decoded, round trip {_num(ph['rtt_ms'], unit=' ms')}")
+    elif ph["state"] == "pairing" and ph.get("pair_code"):
+        lines.append(f"  phone    pairing: the iPhone asks whether to pair with this computer. Tap Pair on it "
+                     f"only if it shows code {ph['pair_code']}")
     else:
         why = ph.get("waiting_reason") or (f"last connection ended: {ph['last_error']}" if ph["last_error"]
                                            else "connecting")

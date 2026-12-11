@@ -13,6 +13,7 @@ import time
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
+from . import pairing as PA
 from . import protocol as P
 from . import usbmux
 from .pipeline import OutputPipeline
@@ -26,6 +27,7 @@ PAUSE_AFTER_S = 10.0      # V2-PLAN M2.1: PAUSE once no app has had the camera o
 PING_INTERVAL_S = 1.0     # laptop -> phone PING, for round-trip time (PROTOCOL.md: either side may PING)
 CONNECT_TIMEOUT_S = 1.0
 BACKOFF_S = (0.25, 0.5, 1.0)  # capped at 1 s so video is back within the 3 s milestone target
+MISMATCH_BACKOFF_S = 5.0  # the phone or this laptop needs an update: no point retrying every second
 RECV_SIZE = 256 * 1024
 RECV_TIMEOUT_S = 0.1      # loop period while nothing arrives (paused): how soon a RESUME goes out
 
@@ -47,6 +49,8 @@ class Stats:
     paused: bool | None = None     # True after PAUSE, False after RESUME; None: phone can't pause (rev < 2)
     pauses: int = 0
     resume_ms: float | None = None  # last: camera opened -> first keyframe from the phone
+    pair_code: str | None = None   # pairing: the code the phone's prompt should show, while it waits for a tap
+    phone_id: str | None = None    # the connected phone's pairing id
 
 
 class NoPhone(Exception):
@@ -131,8 +135,10 @@ def parse_target(target: str) -> TcpConnector | UsbmuxConnector:
 
 
 class Receiver(threading.Thread):
-    def __init__(self, target: str, output: OutputPipeline, viewers: Viewers | None = None) -> None:
+    def __init__(self, target: str, output: OutputPipeline, viewers: Viewers | None = None,
+                 auth: PA.LaptopAuth | None = None) -> None:
         super().__init__(daemon=True, name="receiver")
+        self.auth = auth or PA.LaptopAuth(PA.KeyStore())
         self.connector = parse_target(target)
         self.output = output
         self.viewers = viewers or Viewers()  # default: no device to watch, never pause
@@ -158,6 +164,7 @@ class Receiver(threading.Thread):
 
     def _run(self) -> None:
         attempt = 0
+        sticky = False
         while not self._stopping.is_set():
             try:
                 sock = self.connector.open()
@@ -165,14 +172,31 @@ class Receiver(threading.Thread):
                 if str(e) != self.stats.waiting_reason:
                     log.info("waiting for phone via %s: %s", self.connector.describe(), e)
                     self.stats.waiting_reason = str(e)
+                sticky = False
                 self.connector.wait(BACKOFF_S[min(attempt, len(BACKOFF_S) - 1)], self._stopping)
                 attempt += 1
                 continue
             attempt = 0
-            self.stats.waiting_reason = ""
+            pause_s = BACKOFF_S[0]
+            if not sticky:  # "no iPhone plugged in" etc. are over; an update or pairing message stays
+                self.stats.waiting_reason = ""
             try:
                 self._session(sock)
+            except (PA.NeedsUpdate, PA.Refused, PA.WaitBeforePairing) as e:
+                # Not a broken link: something the user can act on. Shown by `iceperch status` until it
+                # changes; logged once.
+                if str(e) != self.stats.waiting_reason:
+                    log.info("phone not connected: %s", e)
+                self.stats.waiting_reason = str(e)
+                self.stats.last_error = str(e)
+                sticky = True
+                if isinstance(e, PA.NeedsUpdate):
+                    pause_s = MISMATCH_BACKOFF_S
+                elif isinstance(e, (PA.Refused, PA.WaitBeforePairing)) and e.retry_s:
+                    pause_s = min(max(e.retry_s, BACKOFF_S[0]), 5.0)
             except (OSError, P.ProtocolError, TimeoutError) as e:
+                self.stats.waiting_reason = ""
+                sticky = False
                 self.stats.last_error = str(e)
                 if not self._stopping.is_set():
                     log.info("connection ended: %s", e)
@@ -186,19 +210,24 @@ class Receiver(threading.Thread):
                 self.stats.connected_at = None
                 self.stats.rtt_ms = None
                 self.stats.paused = None
+                self.stats.pair_code = None
+                self.stats.phone_id = None
             if not self._stopping.is_set():
-                self._stopping.wait(BACKOFF_S[0])
+                self._stopping.wait(pause_s)
 
     def _session(self, sock: socket.socket) -> None:
         self._sock = sock
         if sock.family in (socket.AF_INET, socket.AF_INET6):  # usbmux tunnels are Unix sockets
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        sock.settimeout(RECV_TIMEOUT_S)
         reader = P.MessageReader()
 
-        hello = self._await_hello(sock, reader)
-        if hello.get("proto") != P.PROTO_VERSION:
-            raise P.ProtocolError(f"phone speaks proto {hello.get('proto')}, we speak {P.PROTO_VERSION}")
+        # PROTOCOL.md proto 2: the phone says nothing about itself and sends no video until this laptop has
+        # proved it holds the key from pairing (and pairs first if it has none for this phone).
+        self.stats.state = "connecting"
+        phone_id, hello = self.auth.handshake(sock, reader, stopping=self._stopping, on_code=self._on_code)
+        sock.settimeout(RECV_TIMEOUT_S)
+        self.stats.waiting_reason = ""
+        self.stats.phone_id = phone_id
         log.info("connected to %s (%s, app %s): %s %sx%s@%s", hello.get("device"), hello.get("camera"),
                  hello.get("app"), hello.get("codec"), hello.get("width"), hello.get("height"), hello.get("fps"))
         self.stats.state = "connected"
@@ -231,16 +260,11 @@ class Receiver(threading.Thread):
         sock.sendall(P.pack_json(P.MsgType.CLIENT, {"matrix": matrix, "rev": P.PROTO_REV}))
         self.stats.matrix = matrix
 
-    def _await_hello(self, sock: socket.socket, reader: P.MessageReader) -> dict:
-        deadline = time.monotonic() + LIVENESS_S
-        while time.monotonic() < deadline and not self._stopping.is_set():
-            if not self._recv(sock, reader):
-                continue
-            for msg in reader:
-                if msg.type != P.MsgType.HELLO:
-                    raise P.ProtocolError(f"first message was type {msg.type:#x}, not HELLO")
-                return P.parse_json(msg.payload)
-        raise TimeoutError("no HELLO from phone")
+    def _on_code(self, code: str | None) -> None:
+        if code:
+            log.info("pairing with a new iPhone: tap Pair on it if it shows code %s", code)
+        self.stats.pair_code = code
+        self.stats.state = "pairing" if code else "connecting"
 
     def _stream(self, sock: socket.socket, reader: P.MessageReader, branch) -> None:
         last_frame = last_heard = time.monotonic()
@@ -306,8 +330,8 @@ class Receiver(threading.Thread):
                              fmt.get("height"), fmt.get("fps"))
                     self.stats.phone = {**self.stats.phone, **fmt}  # same JSON as HELLO; keep any field a phone omits
                     waiting_for_key = True  # PROTOCOL.md: next FRAME is a keyframe; gate anyway
-                elif msg.type == P.MsgType.HELLO:
-                    raise P.ProtocolError("unexpected second HELLO")
+                elif msg.type in (P.MsgType.HELLO, P.MsgType.AUTH_OK, P.MsgType.PAIR_OK):
+                    raise P.ProtocolError(f"unexpected message type {msg.type:#x} after the handshake")
                 # Unknown types: already read and discarded by the reader (PROTOCOL.md).
             if paused:
                 if time.monotonic() - last_heard >= PAUSED_LIVENESS_S:

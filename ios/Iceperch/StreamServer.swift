@@ -5,12 +5,14 @@ import IceperchProtocol
 /// The phone side of PROTOCOL.md: a TCP server on port 7341 that serves one laptop at a time.
 ///
 /// It listens on the loopback interface only. usbmuxd delivers the laptop's USB connection to the
-/// phone's loopback, so that is all v1 needs, and it keeps the unencrypted stream (and the Local Network
-/// prompt) off Wi-Fi until the pairing/encryption layer from SPEC.md exists.
+/// phone's loopback, so that is all USB needs, and it keeps the stream (and the Local Network prompt) off
+/// Wi-Fi until the encryption layer for Wi-Fi exists.
 ///
-/// Known limit (stated in PRIVACY.md): loopback is shared by every app on the phone, and connections are
-/// not authenticated, so another app running in the background could connect here while Iceperch is open.
-/// The pairing layer closes this; until then the listener only exists while the app is on screen.
+/// Loopback is shared by every app on the phone, so a connection here proves nothing by itself. Proto 2:
+/// every connection starts with HELLO {proto, app, id, nonce} and nothing else until the laptop proves it
+/// holds the key from pairing (AUTH). A laptop without one may only ask to pair, which needs a tap on the
+/// phone after comparing a 4-digit code with the laptop's. The handshake logic is `PhoneHandshake`
+/// (IceperchKit); this class does its I/O, timers and prompt.
 ///
 /// All state lives on `queue`; the public methods may be called from any thread.
 final class StreamServer: @unchecked Sendable {
@@ -21,7 +23,25 @@ final class StreamServer: @unchecked Sendable {
         /// a laptop that never pauses (older than rev 2): video is going out, so say so.
         case connected(rttMs: Double?, viewing: Bool)
         case failed(String)          // listener could not start; retrying
+        /// The laptop's Iceperch speaks proto 1 (it closes on our HELLO): it needs an update.
+        case laptopTooOld
+        /// The laptop speaks a newer proto than this app: the app needs an update.
+        case phoneTooOld
     }
+
+    /// The pairing prompt: shown while a laptop waits for the user's tap (`answerPrompt`).
+    struct PairPrompt: Equatable, Sendable {
+        var name: String
+        var code: String
+    }
+
+    /// An unauthenticated laptop must send AUTH or PAIR_REQ within this, or the one client slot is freed.
+    static let authDeadline: TimeInterval = 3
+    /// An unanswered prompt gives up after this (the laptop waits 65 s).
+    static let promptTimeout: TimeInterval = 60
+    /// After a prompt ends without pairing, a new PAIR_REQ within this is refused as busy, so a hostile
+    /// app cannot put the prompt back up the moment it is dismissed.
+    static let promptGap: TimeInterval = 3
 
     /// The HELLO/FORMAT contents, read on every new connection.
     var formatInfo: @Sendable () -> FormatInfo
@@ -31,7 +51,12 @@ final class StreamServer: @unchecked Sendable {
     /// laptop that never sends CLIENT (an older one) gets BT.709.
     var onClient: @Sendable (ClientInfo) -> Void = { _ in }
     var onStateChange: @Sendable (State) -> Void = { _ in }
+    /// The pairing prompt to show, or nil to hide it.
+    var onPrompt: @Sendable (PairPrompt?) -> Void = { _ in }
+    /// A laptop passed AUTH (for the menu's "Paired with" list and the first-run state).
+    var onAuthenticated: @Sendable (String) -> Void = { _ in }
 
+    let store: PairingStore
     private let queue = DispatchQueue(label: "iceperch.server", qos: .userInteractive)
     private var listener: NWListener?
     /// A cancelled listener that has not reached `.cancelled` yet. A new one is not created until it has,
@@ -54,11 +79,18 @@ final class StreamServer: @unchecked Sendable {
     private func setPaused(_ value: Bool) { connectedLock.withLock { _paused = value } }
     private var viewing = true
     private var rttMs: Double?
+    private var promptOpen = false
+    private var promptEnded = Date.distantPast
+    private var promptTimer: DispatchWorkItem?
+    /// Connections a laptop closed before sending anything: a proto 1 laptop refusing our HELLO.
+    private var silentCloses: [Date] = []
+    private var mismatch: State?
     private var state: State = .stopped {
         didSet { if state != oldValue { let s = state; onStateChange(s) } }
     }
 
-    init(formatInfo: @escaping @Sendable () -> FormatInfo) {
+    init(store: PairingStore, formatInfo: @escaping @Sendable () -> FormatInfo) {
+        self.store = store
         self.formatInfo = formatInfo
     }
 
@@ -71,12 +103,33 @@ final class StreamServer: @unchecked Sendable {
             self.client?.close("server stopped")
             self.client = nil
             self.setHasClient(false)
+            self.closePrompt()
+            self.silentCloses = []
+            self.mismatch = nil
             self.state = .stopped
         }
     }
 
-    /// Queue a control message (HELLO, FORMAT, ...) for the connected laptop, if any. Never dropped.
-    func send(_ data: Data) { queue.async { self.client?.send(data) } }
+    /// Queue a control message (FORMAT, ...) for the connected laptop, if it has passed AUTH. Never dropped.
+    func send(_ data: Data) {
+        queue.async {
+            guard let client = self.client, client.authenticated else { return }
+            client.send(data)
+        }
+    }
+
+    /// The user's answer to the pairing prompt.
+    func answerPrompt(accept: Bool) { queue.async { self.answer(accept: accept, timedOut: false) } }
+
+    /// Forget a laptop: it must pair again. Drops it if it is the one connected.
+    func forget(_ laptopID: String) {
+        queue.async {
+            self.store.forget(laptopID)
+            if let client = self.client, client.handshake.authenticatedLaptop == laptopID {
+                client.close("forgotten on the phone")
+            }
+        }
+    }
 
     /// Queue a FRAME. Dropped while the link is backed up (PROTOCOL.md "Liveness": send queue above
     /// ~0.5 s of video -> drop until it drains, then an IDR).
@@ -125,7 +178,7 @@ final class StreamServer: @unchecked Sendable {
         switch newState {
         case .ready:
             log("listening on loopback port \(Wire.port)")
-            if client == nil { state = .waiting }
+            if client == nil { state = mismatch ?? .waiting }
         case .waiting(let error):
             // Not listening (e.g. the port is still held): restart rather than wait for a change that
             // may never come.
@@ -161,16 +214,95 @@ final class StreamServer: @unchecked Sendable {
             connection.cancel()
             return
         }
-        log("laptop \(connection.endpoint) connected")
-        let client = Client(connection: connection, queue: queue, server: self)
+        log("laptop \(connection.endpoint) connected; waiting for AUTH")
+        let store = self.store
+        let handshake = PhoneHandshake(phoneID: store.phoneID, keyFor: { store.key(for: $0) })
+        let client = Client(connection: connection, queue: queue, server: self, handshake: handshake)
         self.client = client
+        client.start(hello: handshake.hello(app: formatInfo().app))
+        queue.asyncAfter(deadline: .now() + Self.authDeadline) { [weak self, weak client] in
+            guard let self, let client, client === self.client, !client.authenticated,
+                  !client.handshake.isPairing else { return }
+            client.close("no AUTH or PAIR_REQ within \(Int(Self.authDeadline)) s")
+        }
+    }
+
+    // MARK: handshake (on queue)
+
+    fileprivate func clientHandshake(_ which: Client, _ message: Message) {
+        guard which === client else { return }
+        do {
+            let actions = try which.handshake.handle(message, promptAllowed: { [unowned self] in
+                !self.promptOpen && Date().timeIntervalSince(self.promptEnded) >= Self.promptGap
+            })
+            perform(actions, which)
+        } catch {
+            which.close("handshake: \(error)")
+        }
+    }
+
+    private func perform(_ actions: [PhoneHandshake.Action], _ which: Client) {
+        for action in actions {
+            switch action {
+            case .send(let data):
+                which.send(data)
+            case .refuse(let data):
+                if which.handshake.lastRefusal == .proto {
+                    mismatch = .phoneTooOld
+                    state = .phoneTooOld
+                }
+                log("refused the laptop: \(which.handshake.lastRefusal?.rawValue ?? "?")")
+                which.sendAndClose(data)
+            case .prompt(let name, let code):
+                log("pairing prompt for \(name)")
+                promptOpen = true
+                let timer = DispatchWorkItem { [weak self] in self?.answer(accept: false, timedOut: true) }
+                promptTimer = timer
+                queue.asyncAfter(deadline: .now() + Self.promptTimeout, execute: timer)
+                onPrompt(PairPrompt(name: name, code: code))
+            case .authenticated(let laptopID):
+                authenticated(which, laptopID)
+            }
+        }
+    }
+
+    private func answer(accept: Bool, timedOut: Bool) {
+        guard promptOpen else { return }
+        closePrompt()
+        guard let client, let (laptop, action) = client.handshake.answer(accept: accept, timedOut: timedOut) else {
+            return
+        }
+        if let laptop {
+            store.add(laptop)
+            log("paired with \(laptop.name)")
+        }
+        perform([action], client)
+    }
+
+    private func closePrompt() {
+        promptTimer?.cancel()
+        promptTimer = nil
+        if promptOpen {
+            promptOpen = false
+            promptEnded = Date()
+            onPrompt(nil)
+        }
+    }
+
+    private func authenticated(_ which: Client, _ laptopID: String) {
+        log("laptop \(laptopID.prefix(8)) authenticated")
+        which.authenticated = true
+        silentCloses = []
+        mismatch = nil
+        // PROTOCOL.md proto 2: FORMAT right after AUTH_OK carries what HELLO did in proto 1.
+        which.send(Encode.json(.format, formatInfo()))
         viewing = true
         rttMs = nil
         state = .connected(rttMs: nil, viewing: true)
         onClient(ClientInfo(matrix: .bt709))
-        client.start(hello: Encode.json(.hello, formatInfo()))
         setHasClient(true)
         onKeyframeRequest()
+        onAuthenticated(laptopID)
     }
 
     // MARK: called by Client, on queue
@@ -180,7 +312,15 @@ final class StreamServer: @unchecked Sendable {
         log("laptop disconnected (\(why))")
         client = nil
         setHasClient(false)
-        state = listener == nil ? .stopped : .waiting
+        if which.handshake.isPrompting { closePrompt() }
+        if !which.authenticated && !which.receivedAny {
+            // A proto 1 laptop reads our HELLO, refuses "proto 2" and closes without a word. (A proto 2
+            // laptop always answers HELLO at once.) Twice within 10 s: tell the user to update it.
+            let now = Date()
+            silentCloses = silentCloses.filter { now.timeIntervalSince($0) < 10 } + [now]
+            if silentCloses.count >= 2 { mismatch = .laptopTooOld }
+        }
+        state = listener == nil ? .stopped : (mismatch ?? .waiting)
     }
 
     fileprivate func clientRTT(_ which: Client, _ rttMs: Double) {
@@ -226,6 +366,11 @@ private final class Client: @unchecked Sendable {
     private let connection: NWConnection
     private let queue: DispatchQueue
     private weak var server: StreamServer?
+    let handshake: PhoneHandshake
+    /// Passed AUTH: only now does it get FORMAT, video and the rest.
+    var authenticated = false
+    /// The laptop has sent at least one byte (see `clientClosed`).
+    private(set) var receivedAny = false
     private var reader = MessageReader()
     private var pingTimer: DispatchSourceTimer?
     private var lastHeard = Date()
@@ -235,10 +380,11 @@ private final class Client: @unchecked Sendable {
     private var awaitingKeyframe = false // drained, keyframe requested: drop until it arrives
     private var droppedFrames = 0
 
-    init(connection: NWConnection, queue: DispatchQueue, server: StreamServer) {
+    init(connection: NWConnection, queue: DispatchQueue, server: StreamServer, handshake: PhoneHandshake) {
         self.connection = connection
         self.queue = queue
         self.server = server
+        self.handshake = handshake
     }
 
     func start(hello: Data) {
@@ -267,8 +413,16 @@ private final class Client: @unchecked Sendable {
         })
     }
 
-    func sendFrame(_ data: Data, keyframe: Bool) {
+    /// REFUSED: send it, then close once it is out.
+    func sendAndClose(_ data: Data) {
         guard !closed else { return }
+        connection.send(content: data, completion: .contentProcessed { [weak self] _ in
+            self?.close("refused")
+        })
+    }
+
+    func sendFrame(_ data: Data, keyframe: Bool) {
+        guard !closed, authenticated else { return }
         // Only the phone's own queue is visible here; kernel and usbmux buffers downstream add more. At the
         // fixed USB bitrate a 4 Mbit/s reader still sees ~1.5 s of lag (one IDR alone is 0.3-0.6 s of
         // it), instead of lag that grows without end. Real slow links need a lower bitrate: Wi-Fi, after v1.
@@ -322,6 +476,7 @@ private final class Client: @unchecked Sendable {
             guard let self, !self.closed else { return }
             if let data, !data.isEmpty {
                 self.lastHeard = Date()
+                self.receivedAny = true
                 self.reader.feed(data)
                 do {
                     while let message = try self.reader.next() { self.handle(message) }
@@ -337,6 +492,15 @@ private final class Client: @unchecked Sendable {
     }
 
     private func handle(_ message: Message) {
+        if message.knownType == .ping {
+            send(Encode.pong(echo: message.payload))
+            return
+        }
+        guard authenticated else {
+            // Before AUTH only the handshake counts (PROTOCOL.md); anything else is skipped.
+            server?.clientHandshake(self, message)
+            return
+        }
         switch message.knownType {
         case .keyframeRequest:
             server?.clientWantsKeyframe()
@@ -350,8 +514,6 @@ private final class Client: @unchecked Sendable {
             } catch {
                 server?.log("CLIENT ignored: \(error)")
             }
-        case .ping:
-            send(Encode.pong(echo: message.payload))
         case .pong:
             if let sent = try? Decode.u64(message.payload) {
                 let now = Clock.nowUs()

@@ -156,7 +156,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         server.publish(snap)
         st = receiver.stats
         for note in policy.update(time.monotonic(), state=st.state, waiting_reason=st.waiting_reason,
-                                  plug=plug_id(), info=st.phone):
+                                  plug=plug_id(), info=st.phone, pair_code=st.pair_code):
             notifier.send(note)
         ticks += 1
         if args.stats and ticks % args.stats == 0:

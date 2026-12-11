@@ -33,11 +33,18 @@ final class AppModel {
 
     /// The first-run line, shown instead of the status while waiting on a phone that has never connected.
     var setupHint: String? {
-        guard !everConnected, !connected, !cameraDenied else { return nil }
+        guard !everConnected, !connected, !cameraDenied, !needsUpdate else { return nil }
         return pluggedNothingConnecting
             ? "Plugged into a computer? Set up Iceperch on it: iceperch.com/linux"
             : "First time? On your computer, open iceperch.com/linux"
     }
+
+    /// A laptop asks to pair: "Pair with <name>? Code 4821" (V2-PLAN.md "The phone screen").
+    private(set) var pairPrompt: StreamServer.PairPrompt?
+    /// The menu's "Paired with" list.
+    private(set) var pairedLaptops: [PairedLaptop] = []
+    /// The laptop's Iceperch or this app is too old for the other: the status line says which.
+    private(set) var needsUpdate = false
 
     /// The one line on the dimmed screen.
     var dimmedLine: String {
@@ -46,6 +53,7 @@ final class AppModel {
     }
 
     let camera = CameraPipeline()
+    private let pairing = PairingStore()
     private let server: StreamServer
     private let encoder = VideoEncoder(width: CameraPipeline.width, height: CameraPipeline.height,
                                        fps: CameraPipeline.fps, bitrate: AppModel.normalBitrate)
@@ -72,8 +80,14 @@ final class AppModel {
                               width: Int(encoder.width), height: Int(encoder.height), fps: Int(encoder.fps),
                               bitrate: encoder.bitrate)
         }
-        server = StreamServer(formatInfo: formatInfo)
+        server = StreamServer(store: pairing, formatInfo: formatInfo)
         let server = self.server
+        server.onPrompt = { [weak self] prompt in
+            Task { @MainActor in self?.showPrompt(prompt) }
+        }
+        server.onAuthenticated = { [weak self] _ in
+            Task { @MainActor in self?.refreshPaired() }
+        }
         server.onKeyframeRequest = { encoder.requestKeyframe() }
         server.onClient = { info in
             if let matrix = info.matrix { encoder.setMatrix(matrix) }  // unknown value: keep what we send
@@ -106,6 +120,7 @@ final class AppModel {
         }
         thermalChanged()
         startThermalCycleIfAsked()
+        refreshPaired()
         batteryObserver = NotificationCenter.default.addObserver(
             forName: UIDevice.batteryStateDidChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -142,9 +157,12 @@ final class AppModel {
         }
     }
 
-    /// A tap on the picture. Dimmed: wake the screen. Awake: flip front/rear.
+    /// A tap on the picture. Dimmed: wake the screen. Awake: flip front/rear. Not while the pairing prompt
+    /// is up: a stray tap must not do anything then.
     func tapped() {
-        if dimmed {
+        if pairPrompt != nil {
+            wake()
+        } else if dimmed {
             wake()
         } else {
             camera.flipCamera()
@@ -154,6 +172,33 @@ final class AppModel {
 
     /// Any other touch (the bar, a button, the dimmed screen): wake, never flip.
     func touched() { wake() }
+
+    // MARK: pairing (V2-PLAN.md M4)
+
+    func answerPrompt(accept: Bool) {
+        server.answerPrompt(accept: accept)
+        wake()
+    }
+
+    func forget(_ laptop: PairedLaptop) {
+        server.forget(laptop.id)
+        pairedLaptops.removeAll { $0.id == laptop.id }
+    }
+
+    private func showPrompt(_ prompt: StreamServer.PairPrompt?) {
+        pairPrompt = prompt
+        refreshPaired()
+        if prompt != nil {
+            wake()
+            dimTimer?.invalidate()  // stays up and bright while the user compares codes
+        } else {
+            wake()
+        }
+    }
+
+    private func refreshPaired() {
+        pairedLaptops = pairing.laptops.sorted { $0.paired < $1.paired }
+    }
 
     func setOverlayOpen(_ open: Bool) {
         overlayOpen = open
@@ -242,7 +287,7 @@ final class AppModel {
     }
 
     private func dim() {
-        guard !dimmed, !overlayOpen, Date().timeIntervalSince(lastTouch) >= Self.dimAfter - 0.5 else { return }
+        guard !dimmed, !overlayOpen, pairPrompt == nil, Date().timeIntervalSince(lastTouch) >= Self.dimAfter - 0.5 else { return }
         dimmed = true
         if let screen = Self.screen {
             savedBrightness = screen.brightness
@@ -277,6 +322,7 @@ final class AppModel {
             UserDefaults.standard.set(true, forKey: Self.everConnectedKey)
             UIDevice.current.isBatteryMonitoringEnabled = false
         }
+        needsUpdate = state == .laptopTooOld || state == .phoneTooOld
         guard !cameraDenied else { return }
         switch state {
         case .stopped, .waiting:
@@ -289,6 +335,12 @@ final class AppModel {
         case .failed(let why):
             status = "Waiting for laptop"
             detail = why
+        case .laptopTooOld:
+            status = "Update Iceperch on the computer"
+            detail = "this app is newer · iceperch.com/linux"
+        case .phoneTooOld:
+            status = "Update this app"
+            detail = "the computer's Iceperch is newer · App Store"
         }
     }
 
