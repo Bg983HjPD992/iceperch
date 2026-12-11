@@ -21,7 +21,7 @@ screen to switch between the front and rear cameras.
 - No network, no accounts, nothing recorded (see [PRIVACY.md](PRIVACY.md)).
 
 **Status:** early beta. Tested on Ubuntu 24.04 (Intel graphics) with an iPhone 14 Pro only. USB only; no
-audio yet. If you're testing it, please [report how it went](../../issues/new/choose), especially your GPU
+audio yet. If you're testing it, please [report how it went](https://github.com/Bg983HjPD992/iceperch/issues/new/choose), especially your GPU
 and distro, whether it worked or not.
 
 ## How it works
