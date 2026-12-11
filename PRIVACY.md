@@ -1,5 +1,8 @@
 # Privacy policy
 
+<!-- The website copy, docs/privacy/index.html (iceperch.com/privacy), must say exactly the same.
+     Edit this file first, then copy the change there; linux/tests/test_site_privacy.py checks they match. -->
+
 Iceperch (the iPhone app and the Linux service) collects no data.
 
 - **Camera.** The app uses the camera only while it is open on screen, and sends the video only through the
