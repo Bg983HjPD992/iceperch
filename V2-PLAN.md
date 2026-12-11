@@ -191,7 +191,7 @@ v1 assumes Ubuntu 24.04, Intel graphics and v4l2loopback 0.15.3. That covers one
    Plus the one that saves a support question: "iPhone connected. Open Iceperch on it to start the
    camera." when usbmuxd sees the phone but nothing answers on 7341 for ~5 s (the service already knows
    this state; `iceperch status` reports it). Once per plug-in, never repeated while it stays plugged in.
-   *Status 2026-12-10: built and tested against fakephone (linux/PLAN.md step 11); on-screen check pending.*
+   *Status 2026-12-11: done (linux/PLAN.md step 11). Clicking one opens its entry on the support page.*
 4. **`iceperch doctor`:** walks the chain and says in plain words what is wrong and what to type: module
    loaded, device label, usbmuxd, phone seen, phone trusted, app open, decoder, a reader open, frames
    arriving. Exit code 0 when everything is fine.
