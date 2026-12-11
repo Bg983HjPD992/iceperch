@@ -110,6 +110,25 @@ Portrait                          Landscape (island side varies)
 The menu, Help and About can come with the first TestFlight build (M3); pairing and Forget arrive in M4,
 the mic button in M5, the Pro entry in M6.
 
+## Early beta (decided 2026-12-10)
+
+Before M1–M3 are finished, a small TestFlight beta for 3–5 technical friends, to get hardware and distro
+reports weeks sooner from people who don't mind rough edges. The open, capped beta (above) follows M3.
+
+- **Who:** people with hardware the owner lacks, ideally one each of NVIDIA, AMD, Fedora or Arch, and
+  Secure Boot on. Invited by email in TestFlight (no public link yet).
+- **What they get:** the current camera-only app over TestFlight, and the Linux side from GitHub with
+  `install.sh` (no .deb yet). The README's beta line and the bug-report issue template tell them what to
+  send.
+- **Needed first:** from M3, the App Store Connect app record (`com.iceperch.webcam`), the privacy manifest,
+  a privacy policy URL and a support URL (GitHub Pages: PRIVACY.md and the README are enough), the
+  export-compliance answer (no encryption in v1) and a beta description; a tester contact address that is
+  not the owner's personal one. Not needed yet: the menu, the .deb, `doctor`, the Paid Applications
+  agreement.
+- **Ask testers:** GPU, distro, kernel and Secure Boot state; did `install.sh` work first time; did the
+  camera appear in their browser and meeting app; anything confusing on the phone.
+- Their reports feed M1's support table and decoder work.
+
 ## Milestones
 
 Each milestone ends with tests that take a few minutes, as in v1. Linux features get a fakephone test,
