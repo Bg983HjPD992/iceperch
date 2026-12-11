@@ -30,6 +30,7 @@ linux/
   tools/fakephone  test sender implementing the phone side of PROTOCOL.md
   install/         modprobe config, systemd user unit, install.sh
   tests/
+docs/              iceperch.com (GitHub Pages; plain HTML/CSS; privacy page mirrors PRIVACY.md)
 ios/               iOS app (built on the Mac only); see ios/PLAN.md
   Iceperch.xcodeproj, Iceperch/  Xcode project and app sources (synchronized folder)
   IceperchKit/     Swift package: PROTOCOL.md framing, `swift test` on the Mac
