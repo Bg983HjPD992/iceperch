@@ -41,7 +41,8 @@ ios/               iOS app (built on the Mac only); see ios/PLAN.md
 ## Linux side
 
 - Ubuntu 24.04, Python 3.12, GStreamer 1.x via PyGObject (`gi.repository.Gst`).
-- Decode: `vah264dec` (VA-API) with fallback to `avdec_h264`.
+- Decode: chosen at startup, `vah264dec` (VA-API) → `nvh264dec` (NVIDIA) → `avdec_h264`; a GPU decoder that fails
+  falls back to software for the run. `iceperch status`/`doctor` show the choice and why.
 - The sink must stay open across phone connects/disconnects: build ONE long-lived pipeline that
   switches between a placeholder source and the live decode branch (e.g. `input-selector` or
   `compositor`), rather than tearing down `v4l2sink`. This is the main technical risk; prototype it first.

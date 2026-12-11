@@ -166,8 +166,8 @@ def main(argv: list[str] | None = None) -> int:
                           "usbmux:///path/to/usbmuxd.sock, or tcp://host:port (fakephone: tcp://127.0.0.1:7341)")
     run.add_argument("--device", help="v4l2loopback device (default: the one labelled 'iPhone Camera')")
     run.add_argument("--sink", choices=("v4l2", "fake"), default="v4l2", help="fake: no device, for testing")
-    run.add_argument("--decoder", choices=("vah264dec", "avdec_h264"),
-                     help="force a decoder (default: VA-API if available)")
+    run.add_argument("--decoder", choices=("vah264dec", "nvh264dec", "avdec_h264"),
+                     help="force a decoder (default: VA-API, then NVIDIA, then software)")
     run.add_argument("--stats", type=int, default=0, metavar="S", help="log stats every S seconds")
     run.add_argument("--no-notify", action="store_true", help="no desktop notifications")
     run.add_argument("-v", "--verbose", action="store_true")

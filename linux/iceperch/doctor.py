@@ -379,10 +379,21 @@ def run_checks(env: Env) -> list[Check]:
                 add(Check(FAIL, f"The service is not receiving video: {why}{last}.",
                           ["open Iceperch on the iPhone", "if it is open: systemctl --user restart iceperch"]))
         decoder = cam.get("decoder")
+        why = cam.get("decoder_reason") or ""
+        gpu = {"vapostproc": ", colour on the GPU", "cuda": ", colour on the GPU (CUDA)"}.get(cam.get("convert"), "")
         if decoder == "avdec_h264":
-            add(Check(NOTE, "decoding in software (avdec_h264): works, but uses more CPU than a GPU decoder"))
+            fixes = []
+            if why.startswith("fell back"):
+                fixes = ["the GPU decoder failed during this run; systemctl --user restart iceperch tries it again",
+                         "if it keeps failing, report it with this output"]
+            elif why.startswith("no GPU decoder"):
+                fixes = ["Intel/AMD: install gstreamer1.0-plugins-bad and intel-media-va-driver (Intel) or "
+                         "mesa-va-drivers (AMD), then systemctl --user restart iceperch",
+                         "NVIDIA with its own driver: install gstreamer1.0-plugins-bad (nvcodec), then restart"]
+            add(Check(NOTE, "decoding in software (avdec_h264): works, but uses more CPU than a GPU decoder"
+                      + (f" ({why})" if why and not fixes else "") + gpu, fixes))
         elif decoder:
-            add(Check(OK, f"decoder {decoder}" + (", colour on the GPU" if cam.get("convert") == "vapostproc" else "")))
+            add(Check(OK, f"decoder {decoder}{gpu}" + (f" ({why})" if why else "")))
         fps = cam.get("output_fps")
         mode = cam.get("mode")
         if fps is None:

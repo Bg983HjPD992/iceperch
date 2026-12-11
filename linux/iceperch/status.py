@@ -195,6 +195,7 @@ def build_snapshot(*, version: str, started_at: float, output, receiver, meter: 
             "label": label,
             "mode": out["mode"],
             "decoder": out["decoder"],
+            "decoder_reason": out.get("decoder_reason"),
             "convert": out.get("convert"),
             "colorimetry": getattr(output, "colorimetry", None),
             "output_fps": r("output"),
@@ -245,8 +246,8 @@ def format_status(st: dict) -> str:
     cam, ph, sm = st["camera"], st["phone"], st["stream"]
     mode = {"live": "live video", "held": "holding the last frame", "placeholder": "placeholder"}.get(
         cam["mode"], cam["mode"])
-    decoder = {"vah264dec": "vah264dec (GPU)", "avdec_h264": "avdec_h264 (software)"}.get(
-        cam["decoder"], cam["decoder"])
+    decoder = {"vah264dec": "vah264dec (VA-API, GPU)", "nvh264dec": "nvh264dec (NVIDIA, GPU)",
+               "avdec_h264": "avdec_h264 (software)"}.get(cam["decoder"], cam["decoder"])
     lines = [
         f"Iceperch {st['version']}, running {_fmt_duration(st['uptime_s'])} (pid {st['pid']})",
         f"  camera   {cam['label'] or '?'} ({cam['device'] or 'no device'}): {mode}, "
@@ -264,8 +265,11 @@ def format_status(st: dict) -> str:
         why = ph.get("waiting_reason") or (f"last connection ended: {ph['last_error']}" if ph["last_error"]
                                            else "connecting")
         lines.append(f"  phone    not connected via {ph['target']}: {why}")
-    convert = {"vapostproc": "colour on the GPU", "cpu": "colour on the CPU"}.get(cam.get("convert") or "", "")
+    convert = {"vapostproc": "colour on the GPU", "cuda": "colour on the GPU (CUDA)",
+               "cpu": "colour on the CPU"}.get(cam.get("convert") or "", "")
     lines.append(f"  decoder  {decoder}" + (f", {convert}" if convert else ""))
+    if cam.get("decoder_reason"):
+        lines.append(f"           why: {cam['decoder_reason']}")
     lines.append(f"  drops    {sm['dropped_waiting_for_keyframe']} frames waiting for a keyframe; "
                  f"{ph['connects']} connection{'s' if ph['connects'] != 1 else ''} since start")
     proc = st.get("process") or {}

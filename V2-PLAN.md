@@ -141,6 +141,8 @@ v1 assumes Ubuntu 24.04, Intel graphics and v4l2loopback 0.15.3. That covers one
 - **Decoding:** pick the decoder at startup, in this order: VA-API (Intel, AMD), `nvh264dec` (NVIDIA with
   the proprietary driver), software. Record the choice in `iceperch status`. The GPU 709→601 colour step
   needs a matching path on each (or a software conversion that stays under ~30% of a core).
+  *Status 2026-12-11: built (linux/PLAN.md step 12); tested on the VA path only. CUDA colour path for
+  nvh264dec untested until an NVIDIA machine.*
 - **The phone sends BT.601 when the laptop decodes in software** (decided 2026-12-10). Today the software
   path costs ~70% of a core on the owner's laptop, almost all of it the 709→601 conversion Firefox needs, not
   the decoding; a stream that is already 601 costs ~23% (the laptop already passes a 601-tagged stream
