@@ -20,10 +20,11 @@ in ice-fishing articles. Done 2026-12-10: USPTO search (no ICEPERCH mark), AUR a
   2026-12-10, live 2026-12-11 (domain verified on GitHub, HTTPS enforced). No analytics, cookies, JavaScript or third-party requests. App Store Connect URLs: support
   https://iceperch.com/support/, privacy policy https://iceperch.com/privacy/, marketing https://iceperch.com/.
   The privacy page must match PRIVACY.md (`linux/tests/test_site_privacy.py`). Contact address
-  hello@iceperch.com (forwarded; not the owner's personal address).
+  hello@iceperch.com, forwarded by ImprovMX (free plan; MX, SPF and `_dmarc` p=reject at GoDaddy; the
+  support page says so).
 - **Bundle id:** `com.iceperch.webcam` (`com.iceperch.app` is held by the old free signing team). It can never change after the first App Store Connect upload.
 
-Still to do: reserve the name in App Store Connect, hello@iceperch.com forwarding (owner),
+Still to do: reserve the name in App Store Connect, 
 rework the banner (`brand/social-preview.png`; the owner wants changes, not urgent).
 
 App Store name: "Webcam for Linux: Iceperch" (keyword first, brand last). "for Linux" only ever describes
