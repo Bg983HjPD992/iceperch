@@ -49,13 +49,13 @@ tap-to-flip.
    (Settings → SSH Keys). Check `ssh -T git@<forgejo-host>`.
 4. Clone and set the commit identity (never the personal email):
    ```
-   git clone ssh://git@<forgejo-host>/seamas/iceperch.git ~/phonecam
-   cd ~/phonecam
+   git clone ssh://git@<forgejo-host>/seamas/iceperch.git ~/iceperch
+   cd ~/iceperch
    git config user.name seamas
    git config user.email 74572050+Bg983HjPD992@users.noreply.github.com
    ```
 5. Optional, for stream checks on the Mac: `brew install ffmpeg` (for `ffplay`/`ffprobe`).
-6. Install Claude Code on the Mac, `cd ~/phonecam`, run `claude`, and paste the prompt below.
+6. Install Claude Code on the Mac, `cd ~/iceperch`, run `claude`, and paste the prompt below.
 
 ## Kickoff prompt for the Mac session
 

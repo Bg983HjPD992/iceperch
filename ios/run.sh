@@ -10,10 +10,10 @@ cd "$(dirname "$0")"
 
 [ -s .team ] || { echo "ios/.team is missing: put your signing team id in it (see the top of this script)" >&2; exit 1; }
 TEAM=$(tr -d ' \n' < .team)
-# Build for the plugged-in phone itself: that also registers it with the free team for provisioning.
+# Build for the plugged-in phone itself: that also registers it with the signing team for provisioning.
 DEVICE=$(xcrun devicectl list devices 2>/dev/null | awk '/iPhone/ && /physical/ && (/connected/ || /available/) {for (i=1;i<=NF;i++) if ($i ~ /^[0-9A-F]{8}-[0-9A-F]{16}$/) {print $i; exit}}')
 [ -n "$DEVICE" ] || { echo "no connected iPhone found (xcrun devicectl list devices)" >&2; exit 1; }
-DD="${PHONECAM_DERIVED_DATA:-$HOME/Library/Developer/Xcode/DerivedData/phonecam-cli}"
+DD="${ICEPERCH_DERIVED_DATA:-$HOME/Library/Developer/Xcode/DerivedData/iceperch-cli}"
 
 xcodebuild -project phonecam.xcodeproj -scheme phonecam -configuration Debug \
   -destination "id=$DEVICE" -derivedDataPath "$DD" \
@@ -21,6 +21,7 @@ xcodebuild -project phonecam.xcodeproj -scheme phonecam -configuration Debug \
 
 [ "${1:-}" = build ] && exit 0
 
+# phonecam.app: named after the Xcode target, which keeps its pre-rename name until it is renamed on the Mac.
 APP="$DD/Build/Products/Debug-iphoneos/phonecam.app"
 
 xcrun devicectl device install app --device "$DEVICE" "$APP"
