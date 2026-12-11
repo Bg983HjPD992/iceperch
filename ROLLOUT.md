@@ -24,7 +24,7 @@ in ice-fishing articles. Done 2026-12-10: USPTO search (no ICEPERCH mark), AUR a
   support page says so).
 - **Bundle id:** `com.iceperch.webcam` (`com.iceperch.app` is held by the old free signing team). It can never change after the first App Store Connect upload.
 
-Still to do: reserve the name in App Store Connect, 
+Still to do: reserve the name in App Store Connect,
 rework the banner (`brand/social-preview.png`; the owner wants changes, not urgent).
 
 App Store name: "Webcam for Linux: Iceperch" (keyword first, brand last). "for Linux" only ever describes
