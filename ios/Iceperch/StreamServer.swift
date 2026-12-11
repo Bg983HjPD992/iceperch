@@ -1,6 +1,6 @@
 import Foundation
 import Network
-import PhonecamProtocol
+import IceperchProtocol
 
 /// The phone side of PROTOCOL.md: a TCP server on port 7341 that serves one laptop at a time.
 ///
@@ -27,7 +27,7 @@ final class StreamServer: @unchecked Sendable {
     var onKeyframeRequest: @Sendable () -> Void = {}
     var onStateChange: @Sendable (State) -> Void = { _ in }
 
-    private let queue = DispatchQueue(label: "phonecam.server", qos: .userInteractive)
+    private let queue = DispatchQueue(label: "iceperch.server", qos: .userInteractive)
     private var listener: NWListener?
     /// A cancelled listener that has not reached `.cancelled` yet. A new one is not created until it has,
     /// or the new bind to 7341 can fail and leave the listener stuck in `.waiting` (seen after a swipe-up).

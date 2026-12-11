@@ -37,8 +37,8 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
     let previewLayer: AVCaptureVideoPreviewLayer
 
     private let session = AVCaptureSession()
-    private let sessionQueue = DispatchQueue(label: "phonecam.camera.session")
-    private let outputQueue = DispatchQueue(label: "phonecam.camera.frames", qos: .userInteractive)
+    private let sessionQueue = DispatchQueue(label: "iceperch.camera.session")
+    private let outputQueue = DispatchQueue(label: "iceperch.camera.frames", qos: .userInteractive)
     private let output = AVCaptureVideoDataOutput()
     private var input: AVCaptureDeviceInput?
     private var coordinator: AVCaptureDevice.RotationCoordinator?
@@ -56,8 +56,8 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
     private var poolSize: (Int32, Int32) = (0, 0)
 
     private static let cameraKey = "camera"
-    /// Hidden debug override (launch argument `-phonecamForceOrientation portrait|landscape`).
-    private static let forceOrientationKey = "phonecamForceOrientation"
+    /// Hidden debug override (launch argument `-iceperchForceOrientation portrait|landscape`).
+    private static let forceOrientationKey = "iceperchForceOrientation"
 
     override init() {
         let saved = UserDefaults.standard.string(forKey: Self.cameraKey).flatMap(Position.init) ?? .rear

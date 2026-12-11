@@ -15,14 +15,13 @@ DEVICE=$(xcrun devicectl list devices 2>/dev/null | awk '/iPhone/ && /physical/ 
 [ -n "$DEVICE" ] || { echo "no connected iPhone found (xcrun devicectl list devices)" >&2; exit 1; }
 DD="${ICEPERCH_DERIVED_DATA:-$HOME/Library/Developer/Xcode/DerivedData/iceperch-cli}"
 
-xcodebuild -project phonecam.xcodeproj -scheme phonecam -configuration Debug \
+xcodebuild -project Iceperch.xcodeproj -scheme Iceperch -configuration Debug \
   -destination "id=$DEVICE" -derivedDataPath "$DD" \
   -allowProvisioningUpdates -allowProvisioningDeviceRegistration DEVELOPMENT_TEAM="$TEAM" build -quiet
 
 [ "${1:-}" = build ] && exit 0
 
-# phonecam.app: named after the Xcode target, which keeps its pre-rename name until it is renamed on the Mac.
-APP="$DD/Build/Products/Debug-iphoneos/phonecam.app"
+APP="$DD/Build/Products/Debug-iphoneos/Iceperch.app"
 
 xcrun devicectl device install app --device "$DEVICE" "$APP"
 xcrun devicectl device process launch --terminate-existing --device "$DEVICE" com.iceperch.webcam

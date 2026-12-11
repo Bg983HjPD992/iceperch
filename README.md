@@ -56,7 +56,7 @@ iceperch status
 
 ## Install on the iPhone
 
-Not on the App Store yet. To build it yourself you need a Mac with Xcode: open `ios/phonecam.xcodeproj`,
+Not on the App Store yet. To build it yourself you need a Mac with Xcode: open `ios/Iceperch.xcodeproj`,
 choose your own signing team and bundle identifier, and run it on your phone (iOS 17 or later). With a free
 Apple account the app has to be reinstalled every 7 days.
 
@@ -67,7 +67,7 @@ The first time you plug the phone into the laptop, tap **Trust** on the phone.
 - `linux/`: the service. Tests run without a phone, against `linux/tools/fakephone`:
   `cd linux && python3 -m unittest discover -s tests -t .`
 - `ios/`: the app (SwiftUI, AVFoundation, VideoToolbox, Network.framework). The protocol framing is a Swift
-  package with its own tests: `cd ios/PhonecamKit && swift test`.
+  package with its own tests: `cd ios/IceperchKit && swift test`.
 - `ios/tools/phoneprobe`: checks the app's stream from a computer it's plugged into.
 - Build notes and status: [linux/PLAN.md](linux/PLAN.md), [ios/PLAN.md](ios/PLAN.md).
 

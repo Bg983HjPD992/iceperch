@@ -7,17 +7,17 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		A10000000000000000000010 /* PhonecamProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000011 /* PhonecamProtocol */; };
+		A10000000000000000000010 /* IceperchProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000011 /* IceperchProtocol */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		A10000000000000000000001 /* phonecam.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = phonecam.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A10000000000000000000001 /* Iceperch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Iceperch.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
-		A10000000000000000000002 /* phonecam */ = {
+		A10000000000000000000002 /* Iceperch */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			path = phonecam;
+			path = Iceperch;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -27,7 +27,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				A10000000000000000000010 /* PhonecamProtocol in Frameworks */,
+				A10000000000000000000010 /* IceperchProtocol in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -37,7 +37,7 @@
 		A10000000000000000000004 = {
 			isa = PBXGroup;
 			children = (
-				A10000000000000000000002 /* phonecam */,
+				A10000000000000000000002 /* Iceperch */,
 				A10000000000000000000005 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -45,7 +45,7 @@
 		A10000000000000000000005 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				A10000000000000000000001 /* phonecam.app */,
+				A10000000000000000000001 /* Iceperch.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -53,9 +53,9 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		A10000000000000000000006 /* phonecam */ = {
+		A10000000000000000000006 /* Iceperch */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = A10000000000000000000007 /* Build configuration list for PBXNativeTarget "phonecam" */;
+			buildConfigurationList = A10000000000000000000007 /* Build configuration list for PBXNativeTarget "Iceperch" */;
 			buildPhases = (
 				A10000000000000000000008 /* Sources */,
 				A10000000000000000000003 /* Frameworks */,
@@ -66,14 +66,14 @@
 			dependencies = (
 			);
 			fileSystemSynchronizedGroups = (
-				A10000000000000000000002 /* phonecam */,
+				A10000000000000000000002 /* Iceperch */,
 			);
-			name = phonecam;
+			name = Iceperch;
 			packageProductDependencies = (
-				A10000000000000000000011 /* PhonecamProtocol */,
+				A10000000000000000000011 /* IceperchProtocol */,
 			);
-			productName = phonecam;
-			productReference = A10000000000000000000001 /* phonecam.app */;
+			productName = Iceperch;
+			productReference = A10000000000000000000001 /* Iceperch.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
@@ -86,7 +86,7 @@
 				LastSwiftUpdateCheck = 2720;
 				LastUpgradeCheck = 2720;
 			};
-			buildConfigurationList = A1000000000000000000000B /* Build configuration list for PBXProject "phonecam" */;
+			buildConfigurationList = A1000000000000000000000B /* Build configuration list for PBXProject "Iceperch" */;
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (
@@ -96,14 +96,14 @@
 			mainGroup = A10000000000000000000004;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
-				A10000000000000000000012 /* XCLocalSwiftPackageReference "PhonecamKit" */,
+				A10000000000000000000012 /* XCLocalSwiftPackageReference "IceperchKit" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = A10000000000000000000005 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				A10000000000000000000006 /* phonecam */,
+				A10000000000000000000006 /* Iceperch */,
 			);
 		};
 /* End PBXProject section */
@@ -223,7 +223,7 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		A10000000000000000000007 /* Build configuration list for PBXNativeTarget "phonecam" */ = {
+		A10000000000000000000007 /* Build configuration list for PBXNativeTarget "Iceperch" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				A1000000000000000000000E /* Debug */,
@@ -232,7 +232,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		A1000000000000000000000B /* Build configuration list for PBXProject "phonecam" */ = {
+		A1000000000000000000000B /* Build configuration list for PBXProject "Iceperch" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				A1000000000000000000000C /* Debug */,
@@ -244,16 +244,16 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
-		A10000000000000000000012 /* XCLocalSwiftPackageReference "PhonecamKit" */ = {
+		A10000000000000000000012 /* XCLocalSwiftPackageReference "IceperchKit" */ = {
 			isa = XCLocalSwiftPackageReference;
-			relativePath = PhonecamKit;
+			relativePath = IceperchKit;
 		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
-		A10000000000000000000011 /* PhonecamProtocol */ = {
+		A10000000000000000000011 /* IceperchProtocol */ = {
 			isa = XCSwiftPackageProductDependency;
-			productName = PhonecamProtocol;
+			productName = IceperchProtocol;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

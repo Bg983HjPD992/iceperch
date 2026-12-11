@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import PhonecamProtocol
+@testable import IceperchProtocol
 
 @Suite struct AnnexBTests {
     let sps = Data([0x67, 0x64, 0x00, 0x28])

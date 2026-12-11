@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import PhonecamProtocol
+@testable import IceperchProtocol
 
 @Suite struct EncodeTests {
     @Test func headerLayout() {
@@ -36,7 +36,7 @@ import Testing
         #expect(Data(pong[8...]) == msg.payload)
     }
 
-    /// The exact JSON the Python side (linux/phonecam/protocol.py) parses: keys from PROTOCOL.md.
+    /// The exact JSON the Python side (linux/iceperch/protocol.py) parses: keys from PROTOCOL.md.
     @Test func helloJSONKeys() throws {
         let info = FormatInfo(app: "0.1.0", device: "iPhone15,2", camera: "rear", orientation: "portrait",
                               width: 1920, height: 1080, fps: 30, bitrate: 25_000_000)

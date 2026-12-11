@@ -3,13 +3,13 @@
 import PackageDescription
 
 let package = Package(
-    name: "PhonecamKit",
+    name: "IceperchKit",
     platforms: [.iOS("17.0"), .macOS("14.0")],
     products: [
-        .library(name: "PhonecamProtocol", targets: ["PhonecamProtocol"]),
+        .library(name: "IceperchProtocol", targets: ["IceperchProtocol"]),
     ],
     targets: [
-        .target(name: "PhonecamProtocol"),
-        .testTarget(name: "PhonecamProtocolTests", dependencies: ["PhonecamProtocol"]),
+        .target(name: "IceperchProtocol"),
+        .testTarget(name: "IceperchProtocolTests", dependencies: ["IceperchProtocol"]),
     ]
 )

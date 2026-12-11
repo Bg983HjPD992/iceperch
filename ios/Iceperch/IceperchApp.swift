@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 @main
-struct PhonecamApp: App {
+struct IceperchApp: App {
     @State private var model = AppModel()
     @Environment(\.scenePhase) private var scenePhase
 

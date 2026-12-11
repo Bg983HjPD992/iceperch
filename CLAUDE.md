@@ -31,8 +31,8 @@ linux/
   install/         modprobe config, systemd user unit, install.sh
   tests/
 ios/               iOS app (built on the Mac only); see ios/PLAN.md
-  phonecam/        app sources (Xcode synchronized folder; keeps its pre-rename name for now)
-  PhonecamKit/     Swift package: PROTOCOL.md framing, `swift test` on the Mac
+  Iceperch.xcodeproj, Iceperch/  Xcode project and app sources (synchronized folder)
+  IceperchKit/     Swift package: PROTOCOL.md framing, `swift test` on the Mac
   tools/phoneprobe checks the app's stream over USB from the Mac
   run.sh           build + install + launch on the plugged-in iPhone
 ```

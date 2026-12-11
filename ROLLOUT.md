@@ -28,7 +28,7 @@ goes in the App Store name, subtitle or keywords. Home-screen display name: "Ice
 
 Renamed 2026-12-10: app display name, bundle id, command (`iceperch`), Python package, systemd user unit,
 status socket, install paths, docs. The virtual device label stays "iPhone Camera". The Xcode project, target,
-`ios/phonecam/` folder and `PhonecamKit` keep their names until they can be renamed on the Mac.
+app folder and Swift package followed on the Mac the same day (`Iceperch.xcodeproj`, `ios/Iceperch/`, `IceperchKit`).
 
 Tagline: "A free, open-source iPhone webcam for Linux. Plug it in and it's there." Wordmark: Fira Sans
 ExtraBold (SIL OFL).
@@ -51,7 +51,7 @@ Logo files:
 - `brand/logo.svg` (source) and `brand/logo-1024.png` (App Store size, opaque, square; iOS rounds the corners).
 - `brand/logo-dark.svg` and `brand/logo-tinted.svg`: dark (transparent background, lighter navy) and tinted
   (grayscale) appearances.
-- `ios/phonecam/Assets.xcassets/AppIcon.appiconset`: Any, Dark and Tinted, wired up with
+- `ios/Iceperch/Assets.xcassets/AppIcon.appiconset`: Any, Dark and Tinted, wired up with
   `ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon`.
 - `brand/web/`: favicon (SVG and ICO, cropped tighter), apple-touch-icon and 192/512 px icons for the site.
 

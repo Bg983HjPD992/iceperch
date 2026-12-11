@@ -1,4 +1,4 @@
-// Wire format from PROTOCOL.md (v1). Mirrors linux/phonecam/protocol.py.
+// Wire format from PROTOCOL.md (v1). Mirrors linux/iceperch/protocol.py.
 //
 // Every message: magic "PC" | type u8 | flags u8 | length u32 BE | payload.
 

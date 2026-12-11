@@ -1,6 +1,6 @@
 import Foundation
 import Observation
-import PhonecamProtocol
+import IceperchProtocol
 import UIKit
 
 /// Owns the camera, encoder and stream server, the status line, and the screen dimming.
@@ -127,9 +127,9 @@ final class AppModel {
         camera.setHot(hot)
     }
 
-    /// Hidden test hook (launch argument `-phonecamThermalCycle SECONDS`): toggle hot/cool on a timer.
+    /// Hidden test hook (launch argument `-iceperchThermalCycle SECONDS`): toggle hot/cool on a timer.
     private func startThermalCycleIfAsked() {
-        let period = UserDefaults.standard.double(forKey: "phonecamThermalCycle")
+        let period = UserDefaults.standard.double(forKey: "iceperchThermalCycle")
         guard period > 0 else { return }
         thermalCycle = Timer.scheduledTimer(withTimeInterval: period, repeats: true) { [weak self] _ in
             Task { @MainActor in

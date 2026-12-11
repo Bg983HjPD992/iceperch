@@ -61,13 +61,13 @@ which bytes go out and in what order (HELLO first, FORMAT before the IDR that fo
   device build registers the phone and gets a provisioning profile.
 - Free signing, first time per Apple ID: the phone has to trust the developer certificate (Settings → General →
   VPN & Device Management) before the app will launch. Developer Mode must be on.
-- The project uses Xcode's synchronized folder group: Swift files added under `ios/phonecam/` build without
+- The project uses Xcode's synchronized folder group: Swift files added under `ios/Iceperch/` build without
   project edits.
 
 ## Stream server (step 2 notes)
 
-- `ios/PhonecamKit` is a local Swift package with the PROTOCOL.md framing (`PhonecamProtocol`): the app links
-  it, and `cd ios/PhonecamKit && swift test` runs its tests on the Mac in seconds (no simulator).
+- `ios/IceperchKit` is a local Swift package with the PROTOCOL.md framing (`IceperchProtocol`): the app links
+  it, and `cd ios/IceperchKit && swift test` runs its tests on the Mac in seconds (no simulator).
 - `StreamServer` (Network.framework) listens on **loopback only** (`requiredInterfaceType = .loopback`).
   usbmuxd delivers the laptop's connection to the phone's loopback, so USB works, there is no Local Network
   prompt, and the unencrypted stream is not reachable over Wi-Fi. Wi-Fi (after v1) needs its own listener
@@ -88,7 +88,7 @@ which bytes go out and in what order (HELLO first, FORMAT before the IDR that fo
 - `VideoEncoder`: VideoToolbox with `EnableLowLatencyRateControl`, Constrained High (supported by low-latency
   mode, no B-frames), RealTime, no reordering, `MaxKeyFrameInterval` 60 / 2 s, AverageBitRate 25 Mbps,
   BT.709 tags, `ForceKeyFrame` on request. AVCC → Annex B with SPS/PPS before each IDR is
-  `AnnexB.fromAVCC` in PhonecamKit (tested). `pts_us` = the sample's host-clock time.
+  `AnnexB.fromAVCC` in IceperchKit (tested). `pts_us` = the sample's host-clock time.
 - Frames are encoded only while a laptop is connected; each connection starts with a forced IDR.
 - AverageBitRate is a ceiling in practice: a still or dark scene came out at ~2.7 Mbps. Judge sharpness in
   step 4 before changing rate control.
@@ -108,7 +108,7 @@ which bytes go out and in what order (HELLO first, FORMAT before the IDR that fo
 - Tap: when dimmed, wake; otherwise flip rear/front, remembered in `UserDefaults` ("camera").
 - Dimming: after 10 s without a touch, a black overlay and screen brightness 0; restored on tap and when the
   app leaves the foreground.
-- Hidden debug overrides (launch arguments, not settings): `-phonecamForceOrientation portrait|landscape`, and
+- Hidden debug overrides (launch arguments, not settings): `-iceperchForceOrientation portrait|landscape`, and
   `-camera front|rear` (the remembered choice, from the argument domain). Pass them with
   `xcrun devicectl device process launch --console --device <udid> com.iceperch.webcam -- -camera front`
   (`--console` keeps the app attached; in zsh split a variable with `${=args}`).
@@ -136,7 +136,7 @@ which bytes go out and in what order (HELLO first, FORMAT before the IDR that fo
 - Heat: `ProcessInfo.thermalState` "serious"/"critical" → `CameraPipeline.setHot(true)`: frames scaled to
   1280×720, the encoder rebuilt at 8 Mbps, FORMAT + IDR. Back to 1080p/25 Mbps at "fair"/"nominal". The
   laptop scales 720p back up, so the virtual camera never changes format (covered by Linux test_switching).
-- Test hook: launch argument `-phonecamThermalCycle SECONDS` toggles hot/cool on a timer and ignores the real
+- Test hook: launch argument `-iceperchThermalCycle SECONDS` toggles hot/cool on a timer and ignores the real
   thermal state.
 
 **Iceperch build checked (2026-12-10), paid team, `com.iceperch.webcam`, iOS 27.2.1:** the only Iceperch app on
