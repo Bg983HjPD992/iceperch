@@ -40,6 +40,35 @@ class SeatWatcherTest(unittest.TestCase):
         state = SeatWatcher().state()
         self.assertIn(state, (None, "active", "online", "lingering", "closing", "offline"))
 
+    def test_logind_query_never_blocks(self):
+        """After the startup read, active() returns at once and the answer arrives on the main loop."""
+        from gi.repository import GLib
+
+        w = SeatWatcher()
+        if w._bus is None:
+            self.skipTest("no system bus")
+        first = w.active()
+        ctx = GLib.MainContext.default()
+        for _ in range(20):
+            t = time.perf_counter()
+            self.assertEqual(w.active(), first)
+            self.assertLess(time.perf_counter() - t, 0.005, "active() waited for logind")
+            deadline = time.monotonic() + 1.0
+            while w._pending and time.monotonic() < deadline:
+                ctx.iteration(False)
+            self.assertFalse(w._pending, "logind's reply never arrived")
+
+    def test_hung_logind_keeps_last_state(self):
+        """A query that never answers: the last known state stays and no second query piles up."""
+        w = SeatWatcher(state_file=None)
+        w._state, w._pending = "online", True  # a query in flight that never answers
+        sent = []
+        if w._bus is not None:
+            w._bus = type("Bus", (), {"call": lambda *a: sent.append(a)})()
+        for _ in range(3):
+            self.assertEqual(w.active()[0], False)
+        self.assertEqual(sent, [])
+
 
 @unittest.skipUnless(DEVICE, "set ICEPERCH_TEST_DEVICE to a spare v4l2loopback device")
 class TwoUsersTest(unittest.TestCase):
