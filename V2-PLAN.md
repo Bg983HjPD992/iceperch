@@ -89,8 +89,10 @@ Portrait                          Landscape (island side varies)
   dim delay and similar never go here, or it becomes a settings screen.
   - *Paired with:* the laptop names, and Forget.
   - *Iceperch Pro* (M6): free / trial with time left / Pro; Try, Buy, and Restore purchase.
-  - *Help:* "Set up your computer" (link to the site or README: a first-time App Store user sees "waiting for
+  - *Help:* "Set up your computer" (iceperch.com/linux: a first-time App Store user sees "waiting for
     laptop" and needs this) and "Something not working?" (`iceperch doctor`, GitHub issues).
+- **First run:** until the phone has ever connected to a laptop, the waiting status reads "First time? On your
+  computer, open iceperch.com/linux".
   - *About:* version, "Logo drawn by the developer's kid", open-source licences, privacy policy.
 
 The menu, Help and About can come with the first TestFlight build (M3); pairing and Forget arrive in M4,
@@ -132,6 +134,11 @@ v1 assumes Ubuntu 24.04, Intel graphics and v4l2loopback 0.15.3. That covers one
 - **usbmuxd:** check it is installed and running from udev on Fedora and Arch as well as Ubuntu.
 - **Desktops:** no battery or lid, and the phone may sit further away; nothing in the service should assume
   a laptop.
+- **More than one user logged in** (the package enables the service for every user). There is one virtual
+  camera, and today's "already running" check is per user, so two sessions would fight over it. Only the
+  user on the active seat (logind `Active` session) owns the camera and the phone; a background session's
+  service waits, and takes over when its session becomes active (fast user switching). Test: two users
+  logged in, switch back and forth, the camera follows the active one and never shows two writers.
 - Test: the full v1 test suite plus a browser check on (a) the owner's desktop, (b) one AMD machine or VM
   with GPU passthrough, (c) Fedora and Arch in VMs with software decoding. Fill in a support table in the
   README from the results.
@@ -162,9 +169,35 @@ v1 assumes Ubuntu 24.04, Intel graphics and v4l2loopback 0.15.3. That covers one
 
 ### M3 — Packaging and the App Store
 
-- **Linux packages:** a `.deb` (GitHub Releases, then a Launchpad PPA), an Arch AUR package and a Fedora
-  COPR repository. Each one declares its dependencies, installs the modprobe config and the user service,
-  and starts it on first login. `install.sh` stays for everything else.
+- **Linux packages: a no-command-line install on Ubuntu** (decided 2026-12-10). Ordinary users never open
+  a terminal:
+  1. The phone shows where to go (see "The phone screen": first-run line and Help).
+  2. iceperch.com/linux offers one download, `iceperch.deb`. Double-click → App Center → Install →
+     password. The package depends on the GStreamer packages and usbmuxd, installs the modprobe config,
+     loads the module if nothing is using it, and enables the user service globally
+     (`/usr/lib/systemd/user`, `systemctl --global enable`) so it starts for each user at login.
+  3. **Updates through Ubuntu's Software Updater, from a Launchpad PPA.** The downloaded .deb's only extra
+     job is to add the PPA as a source. Not our own apt repository: its signing key could push root code to
+     every user's machine, and keeping it safe is a job we don't want. Launchpad builds from the public
+     source and signs. Covers Ubuntu, Mint, Pop!_OS and other Ubuntu-based distros.
+  4. The user plugs the phone in and taps Trust (usbmuxd ships with Ubuntu).
+  - **The package never asks and never touches other apps' files.** App Center shows no installer output, so
+    nothing may depend on the user reading it. Another v4l2loopback config (Iriun's) is left alone; the
+    conflict, and "restart to finish" when the module was busy, are reported where people look: the phone's
+    status line, a desktop notification and `iceperch doctor`.
+  - **Secure Boot:** target Ubuntu 24.04+, whose kernel ships v4l2loopback signed, so no module build and no
+    key enrolment. Older releases fall back to `v4l2loopback-dkms`; with Secure Boot on that needs the MOK
+    screen at the next reboot, which `doctor` explains step by step. Don't promise zero effort there.
+  - **Upgrades from `install.sh`:** the package detects an `install.sh` (or old phonecam) install, removes
+    its user files and system configs the same way install.sh's migration does, and keeps restoring
+    configs it moved aside.
+  - Fedora (COPR) and Arch (AUR) packages follow the same rules. `install.sh` stays for developers and
+    everything else.
+  - Test: on clean Ubuntu 24.04 and 26.04 VMs, double-click install from a downloaded .deb (some early 24.04
+    App Center builds had trouble with local .debs: check, and show `sudo apt install ./iceperch.deb` on
+    the page as the fallback); an update arrives through Software Updater; with Iriun installed, the
+    package changes nothing of Iriun's and the conflict shows on the phone and in `doctor`; uninstall
+    leaves no files behind.
 - **iPhone:** join the Apple Developer Program ($99/yr), move signing off the free team, then TestFlight.
   App Store review notes explain the companion Linux service and give a reviewer a way to see it work
   (a short screen recording, since reviewers have no Linux machine).

@@ -67,7 +67,9 @@ Palette: navy #0E1B2C, white #F4F8FB, orange #F29A38, lens #BFE0FA, sky #9CCDF0 
   in-app purchase is Pro, below).
 - **GitHub Pages** site at `<user>.github.io/<name>`: one page, same content as the README, for search
   engines and for the App Store's required support URL and privacy URL.
-- **Packages:** Launchpad PPA (Ubuntu, Mint, Pop!_OS), AUR, Fedora COPR. All free.
+- **Packages:** a downloadable `iceperch.deb` on iceperch.com/linux that installs with a double-click and adds
+  the Launchpad PPA for updates (Ubuntu, Mint, Pop!_OS; no apt repository or signing key of our own), then
+  AUR and Fedora COPR. All free. Details in V2-PLAN M3.
 - **App Store page:** subtitle mentions Linux ("Webcam for Linux over USB and Wi-Fi"), keywords: linux,
   ubuntu, fedora, webcam, usb webcam, virtual camera, zoom, teams. Three screenshots: phone screen live,
   Firefox showing the camera, `iceperch status`. Free, with one optional in-app purchase from 2.0: Iceperch
