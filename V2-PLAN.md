@@ -334,8 +334,14 @@ Windows and macOS clients, Android phones.
 ## Open questions for the owner
 
 - The desktop's GPU, distro and kernel (sets M1's first target).
-- Whether the beta should be open (a public TestFlight link) or invitation only.
 - What the mic and menu buttons look like over the 0.6-opacity preview (placement is decided: see "The phone
   screen").
 
 Decided 2026-12-10: the Pro price is a flat $0.99, one product.
+
+Decided 2026-12-10: the 1.1 beta is an **open TestFlight link**, capped at 50 testers to start (a limit on
+support time, not secrecy; raise it as needed). Nothing about the project is secret, and an open link
+brings in hardware the owner doesn't have. With it: a "Beta: tested on Intel + Ubuntu 24.04 only; please
+report your GPU and distro" line at the top of the README and the TestFlight notes, and one feedback place
+(GitHub issues, with a template asking for `iceperch doctor` output). Each build for outside testers goes
+through Apple's beta review (about a day). Testers can try the Pro trial and purchase free (sandbox).
