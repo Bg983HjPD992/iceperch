@@ -73,7 +73,9 @@ which bytes go out and in what order (HELLO first, FORMAT before the IDR that fo
 - Upload: `xcodebuild archive` (Release, `generic/platform=iOS`, team from `ios/.team`) then `-exportArchive`
   with method `app-store-connect`, destination `upload`, `-allowProvisioningUpdates` (uses the Xcode account).
   `ITSAppUsesNonExemptEncryption = NO` (plain TCP over usbmuxd; revisit if pairing adds TLS/crypto beyond
-  Apple's exempt use). Build 0.1.0 (1) uploaded 2026-12-10. Bump `CURRENT_PROJECT_VERSION` for every upload.
+  Apple's exempt use). Build 0.1.0 (1) uploaded 2026-12-10; 0.1.0 (2) (phone screen) 2026-12-11. Bump `CURRENT_PROJECT_VERSION` for every upload.
+  ExportOptions.plist (kept out of the repo, it names the team): `method` app-store-connect, `destination` upload,
+  `teamID` from `ios/.team`, `signingStyle` automatic.
 - `ios/Iceperch/PrivacyInfo.xcprivacy`: no tracking, no collected data types; the one required-reason API is
   UserDefaults (CA92.1: the app's own camera choice and test hooks). Re-check it when adding APIs on Apple's
   required-reason list (file timestamps, system boot time, disk space, active keyboards) or any SDK.
