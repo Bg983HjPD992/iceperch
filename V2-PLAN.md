@@ -92,7 +92,19 @@ Portrait                          Landscape (island side varies)
   - *Help:* "Set up your computer" (iceperch.com/linux: a first-time App Store user sees "waiting for
     laptop" and needs this) and "Something not working?" (`iceperch doctor`, GitHub issues).
 - **First run:** until the phone has ever connected to a laptop, the waiting status reads "First time? On your
-  computer, open iceperch.com/linux".
+  computer, open iceperch.com/linux". Tapping that line (it is in the bar, so the tap never flips the camera) opens a
+  small card, because the page is needed on the computer, not the phone:
+  - the address in large type, to read off and type;
+  - **Share…** (the iOS share sheet: mailing it to yourself is the usual way to get it onto the laptop);
+  - **Copy link**;
+  - **Open on this phone**, to read the steps on the phone while working on the computer.
+  A tap outside closes it. No AirDrop (doesn't reach Linux) and no QR code (the laptop can't scan it).
+- **Plugged in, nothing connecting:** if the phone has never connected to a laptop, and it starts charging
+  (`UIDevice` battery state) with no laptop connecting within ~10 s, the waiting line becomes "Plugged into a
+  computer? Set up Iceperch on it: iceperch.com/linux", with the same tap-for-card. A wall charger looks the
+  same, so the wording covers both. It only ever appears inside the open app (iOS gives Iceperch no
+  background time, so nothing pops up when the phone is charged with the app closed), and never again once
+  the phone has connected to a laptop.
   - *About:* version, "Logo drawn by the developer's kid", open-source licences, privacy policy.
 
 The menu, Help and About can come with the first TestFlight build (M3); pairing and Forget arrive in M4,
@@ -157,6 +169,9 @@ v1 assumes Ubuntu 24.04, Intel graphics and v4l2loopback 0.15.3. That covers one
    wording with the viewing/connected distinction, and the line must stay visible when dimmed.
 3. **Desktop notifications** (via `notify-send` / the freedesktop D-Bus API, ignored if unavailable): phone
    connected, phone disconnected (only if it was live), "phone is hot, dropped to 720p". Rate-limited.
+   Plus the one that saves a support question: "iPhone connected. Open Iceperch on it to start the
+   camera." when usbmuxd sees the phone but nothing answers on 7341 for ~5 s (the service already knows
+   this state; `iceperch status` reports it). Once per plug-in, never repeated while it stays plugged in.
 4. **`iceperch doctor`:** walks the chain and says in plain words what is wrong and what to type: module
    loaded, device label, usbmuxd, phone seen, phone trusted, app open, decoder, a reader open, frames
    arriving. Exit code 0 when everything is fine.

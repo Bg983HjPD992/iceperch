@@ -99,6 +99,10 @@ free and open source.
 
 ## 5. After launch
 
+- **Get into Ubuntu's own archive** (via Debian), so `iceperch` turns up when someone searches App Center for
+  "iphone webcam", with no website step. Debian/Ubuntu volunteers review new packages slowly; start once the
+  2.0 package has been stable for a few releases.
+
 - Issues on GitHub only; templates ask for `iceperch doctor` output, which answers most questions.
 - Watch the first two weeks closely: install failures on distros you didn't test are the likely problem.
   Fix and release quickly; that matters more than new features.
