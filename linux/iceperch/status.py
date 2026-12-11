@@ -169,6 +169,13 @@ def loopback_module_version() -> str | None:
         return None
 
 
+def standby_snapshot(*, version: str, started_at: float, reason: str) -> dict:
+    """The service is running but does not hold the camera (another user's session is active)."""
+    proc = {"open_fds": open_fd_count()}
+    return {"version": version, "pid": os.getpid(), "uptime_s": round(time.monotonic() - started_at, 1),
+            "standby": reason, "process": proc}
+
+
 def build_snapshot(*, version: str, started_at: float, output, receiver, meter: RateMeter,
                    target: str, label: str | None, viewers: list[str] | None = None) -> dict:
     """Everything `iceperch status` shows. Called on the main loop."""
@@ -195,6 +202,7 @@ def build_snapshot(*, version: str, started_at: float, output, receiver, meter: 
             "label": label,
             "mode": out["mode"],
             "decoder": out["decoder"],
+            "decoder_reason": out.get("decoder_reason"),
             "convert": out.get("convert"),
             "colorimetry": getattr(output, "colorimetry", None),
             "output_fps": r("output"),
@@ -248,11 +256,15 @@ def _num(v: float | None, fmt: str = "{:.1f}", unit: str = "") -> str:
 
 
 def format_status(st: dict) -> str:
+    if st.get("standby"):
+        return (f"Iceperch {st['version']}, running {_fmt_duration(st['uptime_s'])} (pid {st['pid']})\n"
+                f"  standing by: {st['standby']}.\n"
+                "  This user's service takes the camera and the phone when its session is the active one.")
     cam, ph, sm = st["camera"], st["phone"], st["stream"]
     mode = {"live": "live video", "held": "holding the last frame", "placeholder": "placeholder"}.get(
         cam["mode"], cam["mode"])
-    decoder = {"vah264dec": "vah264dec (GPU)", "avdec_h264": "avdec_h264 (software)"}.get(
-        cam["decoder"], cam["decoder"])
+    decoder = {"vah264dec": "vah264dec (VA-API, GPU)", "nvh264dec": "nvh264dec (NVIDIA, GPU)",
+               "avdec_h264": "avdec_h264 (software)"}.get(cam["decoder"], cam["decoder"])
     lines = [
         f"Iceperch {st['version']}, running {_fmt_duration(st['uptime_s'])} (pid {st['pid']})",
         f"  camera   {cam['label'] or '?'} ({cam['device'] or 'no device'}): {mode}, "
@@ -273,9 +285,12 @@ def format_status(st: dict) -> str:
         why = ph.get("waiting_reason") or (f"last connection ended: {ph['last_error']}" if ph["last_error"]
                                            else "connecting")
         lines.append(f"  phone    not connected via {ph['target']}: {why}")
-    convert = {"vapostproc": "colour on the GPU", "cpu": "colour on the CPU"}.get(cam.get("convert") or "", "")
+    convert = {"vapostproc": "colour on the GPU", "cuda": "colour on the GPU (CUDA)",
+               "cpu": "colour on the CPU"}.get(cam.get("convert") or "", "")
     asked = {"bt601": "BT.601 asked of the phone", "bt709": "BT.709 asked of the phone"}.get(ph.get("matrix") or "", "")
     lines.append(f"  decoder  {decoder}" + "".join(f", {x}" for x in (convert, asked) if x))
+    if cam.get("decoder_reason"):
+        lines.append(f"           why: {cam['decoder_reason']}")
     used_by = ", ".join(cam.get("viewers") or [])
     resume = ph.get("resume_ms")
     values = {"bt601": "BT.601", "bt709": "BT.709"}.get(cam.get("values_matrix") or "", "")

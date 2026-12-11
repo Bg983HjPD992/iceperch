@@ -141,6 +141,8 @@ v1 assumes Ubuntu 24.04, Intel graphics and v4l2loopback 0.15.3. That covers one
 - **Decoding:** pick the decoder at startup, in this order: VA-API (Intel, AMD), `nvh264dec` (NVIDIA with
   the proprietary driver), software. Record the choice in `iceperch status`. The GPU 709→601 colour step
   needs a matching path on each (or a software conversion that stays under ~30% of a core).
+  *Status 2026-12-11: built (linux/PLAN.md step 12); tested on the VA path only. CUDA colour path for
+  nvh264dec untested until an NVIDIA machine.*
 - **The phone sends BT.601 when the laptop decodes in software** (decided 2026-12-10). Today the software
   path costs ~70% of a core on the owner's laptop, almost all of it the 709→601 conversion Firefox needs, not
   the decoding; a stream that is already 601 costs ~23% (the laptop already passes a 601-tagged stream
@@ -178,6 +180,8 @@ v1 assumes Ubuntu 24.04, Intel graphics and v4l2loopback 0.15.3. That covers one
   user on the active seat (logind `Active` session) owns the camera and the phone; a background session's
   service waits, and takes over when its session becomes active (fast user switching). Test: two users
   logged in, switch back and forth, the camera follows the active one and never shows two writers.
+  *Status 2026-12-11: built and tested with two services and a stand-in for logind (linux/PLAN.md step 13);
+  a real two-account fast-user-switch check is still to do.*
 - Test: the full v1 test suite plus a browser check on (a) the owner's desktop, (b) one AMD machine or VM
   with GPU passthrough, (c) Fedora and Arch in VMs with software decoding. Fill in a support table in the
   README from the results.

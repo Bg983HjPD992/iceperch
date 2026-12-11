@@ -92,10 +92,59 @@ LIVE_RECENT_S = 0.25       # a frame newer than this counts as "live" (vs "held"
 PLACEHOLDER_PNG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "placeholder.png")
 CAMERA_LABEL = "iPhone Camera"
 
-DECODERS = ("vah264dec", "avdec_h264")
+# Decoders in order of preference (V2-PLAN M1): VA-API (Intel, AMD, and NVIDIA via nvidia-vaapi-driver),
+# NVDEC (NVIDIA's proprietary driver), software. GStreamer's va and nvcodec plugins only register their
+# decoders when a working device was found, so "the element exists" already means "a GPU answered".
+DECODERS = ("vah264dec", "nvh264dec", "avdec_h264")
+HARDWARE_DECODERS = ("vah264dec", "nvh264dec")
+SOFTWARE_DECODER = "avdec_h264"
+DECODER_LABELS = {"vah264dec": "VA-API (GPU)", "nvh264dec": "NVIDIA NVDEC (GPU)", "avdec_h264": "software"}
+# Elements of the CUDA colour path used with nvh264dec when there is no vapostproc.
+CUDA_CONVERT = ("cudaupload", "cudaconvertscale", "cudadownload")
+NO_GPU_HINT = ("no GPU decoder found: for Intel/AMD install the VA plugin (gstreamer1.0-plugins-bad) and a VA "
+               "driver (intel-media-va-driver or mesa-va-drivers); for NVIDIA with its own driver, the nvcodec "
+               "plugin (gstreamer1.0-plugins-bad)")
+
+
+def _have(name: str) -> bool:
+    return Gst.ElementFactory.find(name) is not None
+
 
 def gpu_convert_available() -> bool:
-    return Gst.ElementFactory.find("vapostproc") is not None
+    return _have("vapostproc")
+
+
+def cuda_convert_available() -> bool:
+    return all(_have(e) for e in CUDA_CONVERT)
+
+
+def choose_decoder(available: list[str] | None = None) -> tuple[str, str]:
+    """(decoder, why it was chosen), first available in DECODERS order."""
+    have = available_decoders() if available is None else available
+    if "vah264dec" in have:
+        return "vah264dec", "VA-API decoder found"
+    if "nvh264dec" in have:
+        return "nvh264dec", "no VA-API decoder; NVIDIA decoder found"
+    if SOFTWARE_DECODER in have:
+        return SOFTWARE_DECODER, NO_GPU_HINT
+    raise RuntimeError("no H.264 decoder: install gstreamer1.0-libav (software) or a GPU plugin; " + NO_GPU_HINT)
+
+
+def choose_convert(decoder: str, gpu_convert: bool | None) -> str:
+    """The lane's colour converter: 'vapostproc', 'cuda' or 'cpu'.
+
+    vapostproc takes system memory too, so it serves every decoder when present. The CUDA path only pays off
+    behind nvh264dec (frames already on the GPU). gpu_convert False forces the CPU; True requires a GPU path.
+    """
+    if gpu_convert is False:
+        return "cpu"
+    if gpu_convert_available():
+        return "vapostproc"
+    if decoder == "nvh264dec" and cuda_convert_available():
+        return "cuda"
+    if gpu_convert:
+        raise RuntimeError("no GPU colour converter (vapostproc, or the CUDA elements with nvh264dec)")
+    return "cpu"
 
 
 def find_loopback_device(label: str = CAMERA_LABEL) -> str | None:
@@ -238,15 +287,16 @@ class OutputPipeline:
         on_fatal: Callable[[str], None] | None = None,
         gpu_convert: bool | None = None,
     ) -> None:
-        """gpu_convert: None = vapostproc in the lane when available; False = videoconvertscale (CPU)."""
+        """gpu_convert: None = a GPU converter in the lane when there is one; False = videoconvertscale (CPU)."""
         decoders = available_decoders()
         if decoder is None:
-            if not decoders:
-                raise RuntimeError("no H.264 decoder: install gstreamer1.0-libav or the VA plugin")
-            decoder = decoders[0]
+            decoder, self.decoder_reason = choose_decoder(decoders)
         elif decoder not in decoders:
             raise RuntimeError(f"decoder {decoder} not available (have: {', '.join(decoders) or 'none'})")
+        else:
+            self.decoder_reason = "chosen with --decoder"
         self.decoder = decoder
+        self._hw_no_output = 0  # consecutive branches a hardware decoder decoded nothing in
         self.on_fatal = on_fatal
         self.on_frame = on_frame
         self.branches: list[LiveBranch] = []
@@ -267,14 +317,17 @@ class OutputPipeline:
         self._ph709_alpha_target = 0.0
         self._ph709_alpha = 0.0
         self._lane_shown_logged = False
-        if gpu_convert is None:
-            gpu_convert = gpu_convert_available()
-        elif gpu_convert and not gpu_convert_available():
-            raise RuntimeError("vapostproc not available")
-        self.gpu_convert = gpu_convert
-        # GPU: scale + NV12->YUY2 + 709->601 matrix on the GPU, ~14-21% of a core live at 1080p30.
+        self.convert = choose_convert(decoder, gpu_convert)
+        self.gpu_convert = self.convert != "cpu"
+        # GPU: scale + NV12->YUY2 + 709->601 matrix on the GPU, ~14-21% of a core live at 1080p30 (vapostproc).
+        # CUDA: the same with nvh264dec (cudaupload passes CUDA memory through; it also takes system memory
+        # after a fall back to software). Not measured: no NVIDIA machine yet.
         # CPU: the same in videoconvertscale, ~70% of a core for a 709 stream.
-        convert = "vapostproc name=post" if gpu_convert else "videoconvertscale name=post n-threads=4"
+        convert = {
+            "vapostproc": "vapostproc name=post",
+            "cuda": "cudaupload ! cudaconvertscale name=post ! cudadownload",
+            "cpu": "videoconvertscale name=post n-threads=4",
+        }[self.convert]
 
         if sink == "v4l2":
             if not device:
@@ -376,9 +429,9 @@ class OutputPipeline:
         if ret == Gst.StateChangeReturn.FAILURE:
             raise RuntimeError(f"output pipeline failed to start ({self.sink_kind} {self.device or ''})")
         self._tick_id = GLib.timeout_add(100, self._tick)
-        log.info("virtual camera up: %s %s, %s colorimetry %s, decoder %s, colour conversion on the %s",
+        log.info("virtual camera up: %s %s, %s colorimetry %s, decoder %s (%s), colour conversion: %s",
                  self.sink_kind, self.device or "", out_caps(self.colorimetry).split(",colorimetry")[0],
-                 self.colorimetry, self.decoder, "GPU (vapostproc)" if self.gpu_convert else "CPU")
+                 self.colorimetry, self.decoder, self.decoder_reason, self.convert)
 
     def stop(self) -> None:
         if self._tick_id:
@@ -532,6 +585,14 @@ class OutputPipeline:
             elif b.last_frame_at is None and b.first_push_at is not None \
                     and now - b.first_push_at >= NO_OUTPUT_TIMEOUT_S:
                 self._retire(b, "decoder produced nothing")
+                # A GPU decoder that silently outputs nothing (broken driver) would otherwise keep every
+                # connection on the placeholder. Twice in a row: give up on it for this run.
+                if b.decoder_name == self.decoder in HARDWARE_DECODERS:
+                    self._hw_no_output += 1
+                    if self._hw_no_output >= 2:
+                        self._fall_back_to_software(f"{self.decoder} decoded nothing twice")
+            elif b.first_frame_at is not None and b.decoder_name == self.decoder:
+                self._hw_no_output = 0
         return GLib.SOURCE_CONTINUE
 
     # -- status -----------------------------------------------------------
@@ -548,15 +609,16 @@ class OutputPipeline:
         the GPU: BT.709 (standard HD; the GPU converts for free). Otherwise whatever the app reading the camera
         wants (values_matrix), so the CPU never converts between matrices. Changes when a VA failure switches
         to software, and when an app with another matrix opens the camera."""
-        return "bt709" if self.gpu_convert and self.decoder == "vah264dec" else self.values_matrix
+        return "bt709" if self.gpu_convert and self.decoder in HARDWARE_DECODERS else self.values_matrix
 
     def snapshot(self) -> dict:
         return {
             "mode": self.mode(),
             "decoder": self.decoder,
+            "decoder_reason": self.decoder_reason,
             "phone_matrix": self.phone_matrix(),
             "values_matrix": self.values_matrix,
-            "convert": "vapostproc" if self.gpu_convert else "cpu",
+            "convert": self.convert,
             "lane_visible": self.lane_visible,
             "sink": self.sink_kind,
             "device": self.device,
@@ -567,6 +629,14 @@ class OutputPipeline:
                 for b in self.branches
             ],
         }
+
+    def _fall_back_to_software(self, why: str) -> None:
+        """Main thread: later connections decode in software. The lane (and its converter) stays."""
+        if self.decoder not in HARDWARE_DECODERS or SOFTWARE_DECODER not in available_decoders():
+            return
+        log.warning("%s; using %s from now on", why, SOFTWARE_DECODER)
+        self.decoder = SOFTWARE_DECODER
+        self.decoder_reason = f"fell back to software: {why}"
 
     # -- callbacks --------------------------------------------------------
     def _count_output(self, pad, info) -> Gst.PadProbeReturn:
@@ -587,10 +657,8 @@ class OutputPipeline:
                 if b.contains(msg.src):
                     log.warning("live branch %d error from %s: %s", b.index, msg.src.get_name(), err.message)
                     log.debug("%s", dbg)
-                    if msg.src is b.decoder and b.decoder_name == "vah264dec" == self.decoder \
-                            and "avdec_h264" in available_decoders():
-                        log.warning("VA-API decode failed; using avdec_h264 from now on")
-                        self.decoder = "avdec_h264"
+                    if msg.src is b.decoder and b.decoder_name == self.decoder:
+                        self._fall_back_to_software(f"{self.decoder} failed: {err.message}")
                     self._retire(b, f"error: {err.message}")
                     return
             if _in_retired_branch(msg.src):

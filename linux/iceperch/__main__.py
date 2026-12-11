@@ -45,6 +45,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     from .pipeline import CAMERA_LABEL, OutputPipeline, find_loopback_device, list_loopback_devices
     from .receiver import Receiver
+    from .seat import SeatWatcher
 
     Gst.init(None)
     started_at = time.monotonic()
@@ -78,38 +79,78 @@ def cmd_run(args: argparse.Namespace) -> int:
         exit_code = 1
         loop.quit()
 
-    output = OutputPipeline(sink=args.sink, device=device, decoder=args.decoder, on_fatal=fatal)
-    try:
-        output.start()
-    except Exception:
-        server.stop()
-        raise
-    from .viewers import DeviceViewers, Viewers
     from .colour import matrix_for
+    from .viewers import DeviceViewers, Viewers
 
-    def readers_changed(names: list[str]) -> None:
-        if names:  # convert for the app that opened the camera (colour.py); keep it after it closes
-            output.set_values_matrix(matrix_for(names))
-
-    # fake sink: never pause, never a reader
-    viewers = DeviceViewers(device, on_change=readers_changed) if args.sink == "v4l2" else Viewers()
-    viewers.start()
-    receiver = Receiver(args.connect, output, viewers)
-    receiver.start()
-    server.start()
-    meter = ST.RateMeter()
-    ticks = 0
+    seat = SeatWatcher(state_file=args.seat_file)
+    output = receiver = viewers = None
     notifier = NT.Notifier(enabled=not args.no_notify)
     policy = NT.NotificationPolicy()
 
+    def acquire() -> bool:
+        """Open the camera and start looking for the phone. False (retry next second) if the device is busy,
+        e.g. the previous user's service has not let go of it yet."""
+        nonlocal output, receiver, viewers, policy
+        out = OutputPipeline(sink=args.sink, device=device, decoder=args.decoder, on_fatal=fatal)
+        try:
+            out.start()
+        except RuntimeError as e:
+            out.stop()
+            log.warning("cannot take the camera yet: %s", e)
+            return False
+
+        def readers_changed(names: list[str]) -> None:
+            if names:  # convert for the app that opened the camera (colour.py); keep it after it closes
+                out.set_values_matrix(matrix_for(names))
+
+        # fake sink: never pause, never a reader
+        viewers = DeviceViewers(device, on_change=readers_changed) if args.sink == "v4l2" else Viewers()
+        viewers.start()
+        output, receiver = out, Receiver(args.connect, out, viewers)
+        receiver.start()
+        policy = NT.NotificationPolicy()
+        return True
+
+    def release() -> None:
+        """Let go of the phone and the device, so the active user's service can have them."""
+        nonlocal output, receiver, viewers
+        if receiver is not None:
+            receiver.stop()
+            receiver.join(timeout=2)
+        if output is not None:
+            output.stop()
+        if viewers is not None:
+            viewers.stop()
+        output = receiver = viewers = None
+
+    active, why = seat.active()
+    if not active:
+        log.info("standing by: %s", why)
+    elif not acquire():  # e.g. the user switched to this session before the previous owner let go
+        log.info("standing by until the camera is free")
+    server.start()
+    meter = ST.RateMeter()
+    ticks = 0
+
     def plug_id():
         """Identifies one plug-in of one phone (None when not on usbmux, e.g. fakephone over TCP)."""
-        watcher = getattr(receiver.connector, "watcher", None)
+        watcher = getattr(receiver.connector, "watcher", None) if receiver else None
         dev = watcher.newest() if watcher else None
         return None if dev is None else (dev.device_id, dev.attached_at)
 
     def tick() -> bool:
         nonlocal ticks
+        active, why = seat.active()
+        if output is not None and not active:
+            log.info("%s: releasing the camera and the phone", why)
+            release()
+        if output is None and active:
+            if acquire():
+                log.info("%s: camera taken", why)
+        if output is None:
+            reason = why if not active else "waiting for the camera to be free"
+            server.publish(ST.standby_snapshot(version=__version__, started_at=started_at, reason=reason))
+            return GLib.SOURCE_CONTINUE
         snap = ST.build_snapshot(version=__version__, started_at=started_at, output=output, receiver=receiver,
                                  meter=meter, viewers=viewers.names(), target=receiver.connector.describe(), label=label)
         server.publish(snap)
@@ -134,10 +175,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     loop.run()
     server.stop()
-    receiver.stop()
-    output.stop()
-    receiver.join(timeout=2)
-    viewers.stop()
+    release()
     return exit_code
 
 
@@ -177,9 +215,10 @@ def main(argv: list[str] | None = None) -> int:
                           "usbmux:///path/to/usbmuxd.sock, or tcp://host:port (fakephone: tcp://127.0.0.1:7341)")
     run.add_argument("--device", help="v4l2loopback device (default: the one labelled 'iPhone Camera')")
     run.add_argument("--sink", choices=("v4l2", "fake"), default="v4l2", help="fake: no device, for testing")
-    run.add_argument("--decoder", choices=("vah264dec", "avdec_h264"),
-                     help="force a decoder (default: VA-API if available)")
+    run.add_argument("--decoder", choices=("vah264dec", "nvh264dec", "avdec_h264"),
+                     help="force a decoder (default: VA-API, then NVIDIA, then software)")
     run.add_argument("--stats", type=int, default=0, metavar="S", help="log stats every S seconds")
+    run.add_argument("--seat-file", metavar="PATH", help=argparse.SUPPRESS)  # tests: stands in for logind
     run.add_argument("--no-notify", action="store_true", help="no desktop notifications")
     run.add_argument("-v", "--verbose", action="store_true")
     status = sub.add_parser("status", help="show what the running service is doing")

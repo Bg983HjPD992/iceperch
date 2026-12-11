@@ -15,6 +15,7 @@ import unittest
 from pathlib import Path
 
 from iceperch import status as ST
+from iceperch import pipeline as PL
 
 from .support import FakePhoneProcess, free_port
 
@@ -61,7 +62,7 @@ class FormatTest(unittest.TestCase):
         text = ST.format_status(self.snapshot())
         for want in ("running 1h 2m", "iPhone Camera (/dev/video4): live video, 30.0 fps out",
                      "connected 1m 5s: iPhone 14 Pro, rear camera, 1920x1080@30", "24.5 Mbps",
-                     "round trip 1.2 ms", "vah264dec (GPU)", "2 connections", "v4l2loopback 0.15.3"):
+                     "round trip 1.2 ms", "vah264dec (VA-API, GPU)", "2 connections", "v4l2loopback 0.15.3"):
             self.assertIn(want, text)
         self.assertNotIn("older than", text)
 
@@ -179,6 +180,7 @@ class StatusSocketTest(unittest.TestCase):
         svc = self.start_service(port)
         st = self.wait_status(lambda s: s["camera"]["mode"] == "placeholder")
         self.assertEqual(st["phone"]["state"], "waiting")
+        self.assertEqual(st["camera"]["decoder_reason"], PL.choose_decoder()[1])  # the choice and why
         self.assertEqual(stat.S_IMODE(os.stat(self.sock).st_mode), 0o600)
 
         # A second service must not start while one answers on the socket (it would fight for the camera).
