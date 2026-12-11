@@ -102,8 +102,8 @@ class ServiceNotificationsTest(unittest.TestCase):
         self.mux = FakeUsbmuxd(self.mux_path)
         self.addCleanup(self.mux.exit)
 
-    def start_service(self, notify_send: str) -> subprocess.Popen:
-        env = {**os.environ, "ICEPERCH_NOTIFY_SEND": notify_send}
+    def start_service(self, notify_send: str, opener: str = "true") -> subprocess.Popen:
+        env = {**os.environ, "ICEPERCH_NOTIFY_SEND": notify_send, "ICEPERCH_OPEN": opener}
         svc = subprocess.Popen([sys.executable, "-m", "iceperch", "run", "--sink", "fake", "--connect",
                                 f"usbmux://{self.mux_path}", "--status-socket", self.sock], cwd=LINUX, env=env,
                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
@@ -135,7 +135,7 @@ class ServiceNotificationsTest(unittest.TestCase):
             return ""
 
     def test_plug_in_open_app_connect_unplug(self):
-        self.start_service(self.script(f'shift 2; echo "$*" >> {self.record}'))
+        self.start_service(self.script(f'shift 3; echo "$*" >> {self.record}'))
         self.mux.attach(1, None)  # plugged in, app closed
         self.assertTrue(wait_for(lambda: "not open" in self.waiting_reason()))
         self.assertFalse(wait_for(lambda: self.notes(), timeout=3.0))  # not before ~5 s
@@ -161,6 +161,25 @@ class ServiceNotificationsTest(unittest.TestCase):
         self.mux.attach(2, None)  # a new plug-in, app closed: told again
         self.assertTrue(wait_for(lambda: len(self.notes()) == 5, timeout=10))
         self.assertIn("Open Iceperch", self.notes()[4])
+
+    def test_click_opens_the_help_entry(self):
+        opened = self.tmp / "opened.txt"
+        opener = self.tmp / "opener"
+        opener.write_text(f'#!/bin/sh\necho "$1" >> {opened}\n')
+        opener.chmod(0o755)
+        # Clicked: notify-send prints the action's name. The action must be offered as the default one.
+        notify = self.script(f'echo "$3" >> {self.record}; echo default')
+        self.start_service(notify, str(opener))
+        self.mux.attach(1, None)
+        self.assertTrue(wait_for(lambda: opened.exists(), timeout=10))
+        self.assertEqual(self.notes(), ["--action=default=More information"])
+        self.assertEqual(opened.read_text().split(), ["https://iceperch.com/support/#app-not-open"])
+
+    def test_help_anchors_exist_on_the_support_page(self):
+        page = (LINUX.parent / "docs" / "support" / "index.html").read_text()
+        for key, anchor in NT.HELP_ANCHOR.items():
+            self.assertIn(f'id="{anchor}"', page, key)
+            self.assertTrue(NT.Note(key, "").help_url.startswith(NT.HELP_URL))
 
     def test_no_notification_daemon(self):
         svc = self.start_service(self.script(f'echo called >> {self.record}; exit 1'))

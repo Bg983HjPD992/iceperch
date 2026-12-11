@@ -4,8 +4,11 @@
 `Notifier` hands it to `notify-send` in the background. Without notify-send or a notification daemon the
 notification is skipped silently: the service never depends on it.
 
+Clicking a notification (or its "More information" button) opens the matching entry of the support page
+(HELP_URL) in the browser with xdg-open: what to do, and why.
+
 $ICEPERCH_NOTIFY_SEND overrides the command (tests point it at a recorder); set it empty to turn
-notifications off.
+notifications off. $ICEPERCH_OPEN overrides xdg-open.
 """
 
 from __future__ import annotations
@@ -21,7 +24,11 @@ log = logging.getLogger("iceperch.notify")
 
 APP_NOT_OPEN_AFTER_S = 5.0
 MIN_INTERVAL_S = {"connected": 60.0, "disconnected": 60.0, "hot": 600.0, "open-app": 0.0}
-SEND_TIMEOUT_S = 5.0
+CLICK_WAIT_S = 3600.0  # how long a shown notification can still be clicked
+
+
+HELP_URL = "https://iceperch.com/support/"
+HELP_ANCHOR = {"open-app": "app-not-open", "connected": "connected", "disconnected": "disconnected", "hot": "hot"}
 
 
 @dataclass
@@ -29,6 +36,10 @@ class Note:
     key: str
     summary: str
     body: str = ""
+
+    @property
+    def help_url(self) -> str:
+        return HELP_URL + "#" + HELP_ANCHOR.get(self.key, "faq")
 
 
 @dataclass
@@ -99,23 +110,35 @@ class Notifier:
             self.command = override
         else:
             self.command = shutil.which("notify-send")
+        self.opener = os.environ.get("ICEPERCH_OPEN") or shutil.which("xdg-open")
         self._failed_once = False
 
     def send(self, note: Note) -> None:
         if self.command is None:
             return
-        argv = [self.command, "--app-name=Iceperch", "--icon=camera-web", note.summary]
+        # "default" is the action a click on the notification itself triggers; with an action, notify-send
+        # waits until the notification is clicked or closed and prints the action's name.
+        argv = [self.command, "--app-name=Iceperch", "--icon=camera-web", "--action=default=More information",
+                note.summary]
         if note.body:
             argv.append(note.body)
-        threading.Thread(target=self._run, args=(argv,), daemon=True, name="notify").start()
+        threading.Thread(target=self._run, args=(argv, note.help_url), daemon=True, name="notify").start()
 
-    def _run(self, argv: list[str]) -> None:
+    def _run(self, argv: list[str], url: str) -> None:
         try:
-            r = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, timeout=SEND_TIMEOUT_S)
-            ok = r.returncode == 0
-        except (OSError, subprocess.TimeoutExpired):
-            ok = False
+            r = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                               text=True, timeout=CLICK_WAIT_S)
+            ok, clicked = r.returncode == 0, r.stdout.strip() == "default"
+        except subprocess.TimeoutExpired:
+            ok, clicked = True, False  # shown, never clicked or closed: stop waiting
+        except OSError:
+            ok, clicked = False, False
         if not ok and not self._failed_once:
             self._failed_once = True  # e.g. no notification daemon (headless, minimal desktops)
             log.info("desktop notifications are not available; skipping them")
+        if clicked and self.opener:
+            try:
+                subprocess.Popen([self.opener, url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, start_new_session=True)
+            except OSError:
+                pass
