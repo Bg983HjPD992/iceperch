@@ -35,6 +35,15 @@ body:
     validations:
       required: true
   - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `iceperch doctor`
+      description: |
+        With the phone plugged in and Iceperch open on it, and the camera open in your video app if you
+        got that far. It checks each step and is safe to paste (no hostname, user name or full phone serial).
+        If your install says `invalid choice: 'doctor'`, it is older: skip this and use `iceperch status` below.
+      render: text
+  - type: textarea
     id: status
     attributes:
       label: Output of `iceperch status`
