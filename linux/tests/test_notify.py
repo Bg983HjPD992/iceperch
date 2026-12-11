@@ -151,13 +151,16 @@ class ServiceNotificationsTest(unittest.TestCase):
         self.mux.attach(1, port)  # same phone, plugged in again with the app open
         self.assertTrue(wait_for(lambda: len(self.notes()) == 2))
         self.assertEqual(self.notes()[1], "iPhone camera is on fakephone, rear camera")
-        self.mux.detach(1)
+        phone.signal(signal.SIGUSR1)  # fakephone drops to 720p, as a hot phone does
         self.assertTrue(wait_for(lambda: len(self.notes()) == 3))
-        self.assertEqual(self.notes()[2], "iPhone disconnected Video apps see a placeholder until it is back.")
+        self.assertTrue(self.notes()[2].startswith("iPhone is hot Sending 720p"))
+        self.mux.detach(1)
+        self.assertTrue(wait_for(lambda: len(self.notes()) == 4))
+        self.assertEqual(self.notes()[3], "iPhone disconnected Video apps see a placeholder until it is back.")
 
         self.mux.attach(2, None)  # a new plug-in, app closed: told again
-        self.assertTrue(wait_for(lambda: len(self.notes()) == 4, timeout=10))
-        self.assertIn("Open Iceperch", self.notes()[3])
+        self.assertTrue(wait_for(lambda: len(self.notes()) == 5, timeout=10))
+        self.assertIn("Open Iceperch", self.notes()[4])
 
     def test_no_notification_daemon(self):
         svc = self.start_service(self.script(f'echo called >> {self.record}; exit 1'))
