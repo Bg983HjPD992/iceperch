@@ -21,6 +21,7 @@ class FakeUsbmuxd:
         self.listeners: list[socket.socket] = []
         self.tunnels: dict[int, list[socket.socket]] = {}
         self.connect_ports: list[int] = []        # PortNumber of each Connect, decoded from network order
+        self.untrusted: set[int] = set()          # device ids with no pair record (Trust not tapped yet)
         self.lock = threading.Lock()
         self.server: socket.socket | None = None
         self.start()
@@ -121,6 +122,20 @@ class FakeUsbmuxd:
                 self.tunnels.setdefault(int(req["DeviceID"]), []).extend([conn, upstream])
             for a, b in ((conn, upstream), (upstream, conn)):
                 threading.Thread(target=_pump, args=(a, b), daemon=True).start()
+        elif kind == "ListDevices":
+            with self.lock:
+                entries = [{"DeviceID": i, "MessageType": "Attached", "Properties": d["props"]}
+                           for i, d in self.devices.items()]
+            self._send(conn, {"DeviceList": entries})
+            conn.close()
+        elif kind == "ReadPairRecord":
+            with self.lock:
+                ids = [i for i, d in self.devices.items() if d["props"]["SerialNumber"] == req.get("PairRecordID")]
+            if ids and ids[0] not in self.untrusted:
+                self._send(conn, {"PairRecordData": b"fake pair record"})
+            else:
+                self._send(conn, {"MessageType": "Result", "Number": 2})
+            conn.close()
         else:
             self._send(conn, {"MessageType": "Result", "Number": 1})
             conn.close()

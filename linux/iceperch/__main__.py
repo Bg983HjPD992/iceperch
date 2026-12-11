@@ -2,6 +2,7 @@
 
     iceperch run [--connect usbmux | tcp://127.0.0.1:7341] [--device /dev/videoN] [--decoder NAME] [--stats S]
     iceperch status [--json]
+    iceperch doctor [--device /dev/videoN]
 """
 
 from __future__ import annotations
@@ -134,6 +135,14 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_doctor(args: argparse.Namespace) -> int:
+    from . import doctor
+
+    env = doctor.Env(usbmux_socket=args.usbmux_socket, status_socket=args.status_socket, device=args.device,
+                     unit_paths=doctor.default_unit_paths())
+    return doctor.main(env)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="iceperch", description="iPhone webcam service for Linux")
     ap.add_argument("--version", action="version", version=__version__)
@@ -150,12 +159,19 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("-v", "--verbose", action="store_true")
     status = sub.add_parser("status", help="show what the running service is doing")
     status.add_argument("--json", action="store_true", help="print the raw snapshot")
-    for p in (run, status):
+    doctor = sub.add_parser("doctor", help="check every link from the kernel module to the phone, and say "
+                                           "what to fix (safe to paste into a bug report)")
+    doctor.add_argument("--device", help="check this v4l2loopback device (default: the one labelled "
+                                         "'iPhone Camera')")
+    doctor.add_argument("--usbmux-socket", default="/var/run/usbmuxd", metavar="PATH", help=argparse.SUPPRESS)
+    for p in (run, status, doctor):
         p.add_argument("--status-socket", default=ST.default_socket_path(), metavar="PATH",
                        help="status socket (default: %(default)s)")
     args = ap.parse_args(argv)
     if args.cmd == "status":
         return cmd_status(args)
+    if args.cmd == "doctor":
+        return cmd_doctor(args)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(name)s %(levelname)s %(message)s")
     return cmd_run(args)

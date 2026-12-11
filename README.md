@@ -56,6 +56,9 @@ Check it with:
 iceperch status
 ```
 
+If something doesn't work, `iceperch doctor` checks each step from the kernel module to the phone and says
+what to fix. Its output is safe to paste into a bug report (no hostname, user name or full phone serial).
+
 ## Install on the iPhone
 
 Not on the App Store yet. To build it yourself you need a Mac with Xcode: open `ios/Iceperch.xcodeproj`,
