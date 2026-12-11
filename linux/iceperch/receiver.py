@@ -250,6 +250,8 @@ class Receiver(threading.Thread):
         paused: bool | None = None
         resumed_at: float | None = None
         while not self._stopping.is_set():
+            # Before any RESUME: the matrix may just have changed for the app that opened the camera.
+            self._send_client(sock)
             if can_pause and (want := self._want_paused()) != paused:
                 # PROTOCOL.md: the first PAUSE/RESUME goes right after CLIENT, so the phone knows from the
                 # start whether anyone is watching.
@@ -269,7 +271,6 @@ class Receiver(threading.Thread):
             if time.monotonic() >= next_ping:
                 sock.sendall(P.pack_ping())
                 next_ping = time.monotonic() + PING_INTERVAL_S
-                self._send_client(sock)  # once a second is soon enough: the phone switches at its next IDR
             got = self._recv(sock, reader)
             if got:
                 last_heard = time.monotonic()

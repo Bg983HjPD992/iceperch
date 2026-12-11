@@ -58,6 +58,24 @@ class DeviceViewersTest(unittest.TestCase):
         self.assertLess(took, 0.4)
         self.assertLess(self.v.idle_s(), 1.0)
 
+    def test_change_callback_runs_before_viewing_is_reported(self):
+        """The colour for a new reader is set before the receiver can see it and RESUME the phone."""
+        self.v.stop()
+        seen = []
+        self.v = DeviceViewers(DEVICE)
+        self.v.on_change = lambda names: seen.append((list(names), self.v.viewing()))
+        self.v.start()
+        p = self.hold(30)
+        try:
+            self.assertIsNotNone(self.wait(self.v.viewing, 1.0))
+        finally:
+            p.kill()
+            p.wait()
+        self.assertIsNotNone(self.wait(lambda: not self.v.viewing(), 1.0))
+        self.assertEqual(len(seen), 2, seen)
+        self.assertTrue(seen[0][0] and seen[0][1] is False, f"called after viewing was reported: {seen}")
+        self.assertEqual(seen[1][0], [])
+
     def test_quick_probe_is_not_a_viewer(self):
         """Browsers open every camera briefly to list them; that must not resume the phone."""
         seen = []

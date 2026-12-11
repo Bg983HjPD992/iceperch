@@ -15,6 +15,7 @@ import select
 import struct
 import threading
 import time
+from typing import Callable
 
 from . import doctor
 
@@ -52,15 +53,24 @@ class Viewers:
         pass
 
 
-class ManualViewers(Viewers):
-    """For tests: set viewing on and off by hand."""
+OnChange = Callable[[list[str]], None]
 
-    def __init__(self) -> None:
+
+class ManualViewers(Viewers):
+    """For tests: set viewing on and off by hand, optionally with the reader's process names."""
+
+    def __init__(self, on_change: OnChange | None = None) -> None:
         self._viewing = False
         self._since: float | None = None
         self._opened: float | None = None
+        self._names: list[str] = []
+        self.on_change = on_change
 
-    def set_viewing(self, on: bool) -> None:
+    def set_viewing(self, on: bool, names: list[str] | None = None) -> None:
+        names = (names or ["testapp"]) if on else []
+        if self.on_change and names != self._names:
+            self.on_change(names)  # before viewing() says so, like DeviceViewers
+        self._names = names
         if on != self._viewing:
             now = time.monotonic()
             self._viewing = on
@@ -68,6 +78,9 @@ class ManualViewers(Viewers):
                 self._opened = now
             else:
                 self._since = now
+
+    def names(self) -> list[str]:
+        return list(self._names)
 
     def viewing(self) -> bool:
         return self._viewing
@@ -86,8 +99,11 @@ class ManualViewers(Viewers):
 class DeviceViewers(Viewers):
     """Watches a v4l2 device node. Falls back to polling /proc every second if inotify is unavailable."""
 
-    def __init__(self, device: str, exclude_pids: set[int] | None = None) -> None:
+    def __init__(self, device: str, exclude_pids: set[int] | None = None, on_change: OnChange | None = None) -> None:
+        """on_change(names) runs on the watcher's thread whenever the set of readers changes, before
+        viewing() reports it: the colour matrix for the new reader is set before the phone is resumed."""
         self.device = device
+        self.on_change = on_change
         self.exclude = set(exclude_pids or ()) | {os.getpid()}
         self._lock = threading.Lock()
         self._names: list[str] = []
@@ -176,6 +192,11 @@ class DeviceViewers(Viewers):
 
     def _scan(self) -> None:
         names = doctor.readers(doctor.Env(), self.device, self.exclude)
+        if names != self._names and self.on_change is not None:
+            try:
+                self.on_change(names)
+            except Exception:  # noqa: BLE001 - a callback bug must not stop the watcher
+                log.exception("viewer change callback failed")
         now = time.monotonic()
         with self._lock:
             before = self._names

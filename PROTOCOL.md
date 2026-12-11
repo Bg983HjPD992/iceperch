@@ -74,9 +74,12 @@ Fields may be added; receivers ignore unknown fields.
 }
 ```
 
-- `matrix`: `bt709` (the default, standard HD) when the laptop decodes and converts colour on its GPU;
-  `bt601` when it decodes in software, so its CPU never does the 709→601 conversion that Firefox needs.
-  The laptop sends CLIENT again if this changes mid-connection (a VA-API failure switches it to software).
+- `matrix`: `bt709` (the default, standard HD) when the laptop decodes and converts colour on its GPU.
+  Otherwise the matrix the app reading the virtual camera expects (`bt601` for Firefox, Zoom and any app
+  the laptop doesn't know, `bt709` for Chrome, Chromium and OBS: linux/iceperch/colour.py), so the laptop's
+  CPU never converts between matrices. The laptop sends CLIENT again whenever this changes mid-connection:
+  a VA-API failure switches it to software, or an app with the other matrix opens the camera (sent before
+  the RESUME for that app).
 - The phone converts on its own GPU and switches at the next IDR, which it sends straight away. The stream's
   SPS VUI says which matrix it is: `bt709` = primaries/transfer/matrix 1/1/1; `bt601` = 6/1/6 (SMPTE 170M
   primaries, BT.709 transfer, BT.601 matrix). Only the matrix is converted; the primaries tag is SMPTE 170M

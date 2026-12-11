@@ -1,7 +1,8 @@
 """The always-open virtual camera: one long-lived GStreamer pipeline.
 
     placeholder:  placeholder.png → pngdec → videoconvert (BT.601) → imagefreeze(is-live) ─────────┐
-    live lane:    funnel → queue → vapostproc → YUY2 BT.601 1080p (alpha 0 until live) ────────────┤ compositor(force-live)
+    placeholder:  the same as BT.709 values (alpha 1 only while a BT.709 app reads the camera) ────┤
+    live lane:    funnel → queue → vapostproc → YUY2 BT.601|709 1080p (alpha 0 until live) ────────┤ compositor(force-live)
                     ↑                                                                               └→ YUY2 1920x1080 30/1 → v4l2sink
     per connection: [appsrc → h264parse → decoder] bin on a funnel request pad
 
@@ -45,12 +46,14 @@ WIDTH, HEIGHT, FPS = 1920, 1080, 30
 # and goes. That is a runtime renegotiation, which the product rules forbid.
 # The *label* is whatever the device accepts: v4l2loopback 0.12 only offers 2:4:7:1 (its default sRGB
 # colorspace, nominally a BT.601 matrix).
-# The *values* are BT.601 limited range. Measured 2026-11-25 with known Y'CbCr patches: browsers ignore the
-# label; Firefox (the meeting browser) displays this camera as BT.601, Chrome as BT.709. We favour Firefox.
-# The phone sends standard BT.709 HD; the branch converts it to BT.601 (on the GPU for VA) and the result is
-# then only relabelled to the device's colorimetry, never converted again.
+# The *values* are what the app reading the camera expects (colour.py): apps ignore the label. Firefox and
+# Zoom display the camera as BT.601, Chrome, Chromium and OBS as BT.709 (measured 2026-12-11). The lane
+# converts the stream to the reader's matrix (on the GPU for VA) and the result is only relabelled to the
+# device's colorimetry, never converted again. Switching matrix changes only the lane's internal caps and
+# which of two placeholder copies shows; the sink never sees a new format.
 DEFAULT_COLORIMETRY = "2:4:7:1"
-VALUES_COLORIMETRY = "bt601"
+VALUES_COLORIMETRY = "bt601"   # the default (no reader yet, or one not in colour.py's table)
+MATRIX_VALUES = {"bt601": "bt601", "bt709": "bt709"}  # CLIENT/colour.py matrix -> GStreamer colorimetry
 OUT_CAPS_BASE = f"video/x-raw,format=YUY2,width={WIDTH},height={HEIGHT},framerate={FPS}/1,pixel-aspect-ratio=1/1"
 
 
@@ -260,6 +263,9 @@ class OutputPipeline:
         # the lane covered the placeholder, then blended the lane at alpha 0, and one black frame went out.
         self._lane_alpha_target = 0.0
         self._lane_alpha = 0.0
+        self.values_matrix = "bt601"  # what the lane converts to: the reader's matrix (colour.py)
+        self._ph709_alpha_target = 0.0
+        self._ph709_alpha = 0.0
         self._lane_shown_logged = False
         if gpu_convert is None:
             gpu_convert = gpu_convert_available()
@@ -296,6 +302,13 @@ class OutputPipeline:
             f"! capssetter name=phrelabel caps=\"video/x-raw,colorimetry={DEFAULT_COLORIMETRY}\" join=true replace=false "
             f"! capsfilter name=phcaps caps=\"{branch_caps()}\" "
             f"! imagefreeze is-live=true ! video/x-raw,framerate={FPS}/1 ! mix.sink_0 "
+            # The same placeholder as BT.709 values, for apps that read the camera as BT.709. Shown instead of
+            # the one above (alpha) while such an app has the camera.
+            f"filesrc location=\"{PLACEHOLDER_PNG}\" ! pngdec ! videoconvert "
+            f"! capsfilter caps=\"{branch_caps(MATRIX_VALUES['bt709'])}\" "
+            f"! capssetter name=phrelabel709 caps=\"video/x-raw,colorimetry={DEFAULT_COLORIMETRY}\" join=true replace=false "
+            f"! capsfilter name=phcaps709 caps=\"{branch_caps()}\" "
+            f"! imagefreeze is-live=true ! video/x-raw,framerate={FPS}/1 ! mix.sink_2 "
             # Live lane: decoders come and go in front of the funnel; the rest stays up.
             f"funnel name=lanein forward-sticky-events=true "
             f"! queue name=laneq max-size-buffers=2 max-size-bytes=0 max-size-time=0 leaky=downstream "
@@ -307,8 +320,11 @@ class OutputPipeline:
         )
         self.mix = self.pipeline.get_by_name("mix")
         self.mix.get_static_pad("sink_0").set_property("zorder", 0)
+        self.ph709pad = self.mix.get_static_pad("sink_2")
+        self.ph709pad.set_property("zorder", 1)
+        self.ph709pad.set_property("alpha", 0.0)
         self.lanepad = self.mix.get_static_pad("sink_1")
-        self.lanepad.set_property("zorder", 1)
+        self.lanepad.set_property("zorder", 2)
         self.lanepad.set_property("alpha", 0.0)
         mix_src = self.mix.get_static_pad("src")
         self._alpha_probe = (mix_src, mix_src.add_probe(Gst.PadProbeType.BUFFER, self._apply_lane_alpha))
@@ -349,8 +365,9 @@ class OutputPipeline:
                 self.pipeline.set_state(Gst.State.NULL)
                 raise RuntimeError(f"{self.device}: {e}") from None
             self.pipeline.get_by_name("outcaps").set_property("caps", Gst.Caps.from_string(out_caps(self.colorimetry)))
-            self.pipeline.get_by_name("phcaps").set_property("caps", Gst.Caps.from_string(branch_caps(self.colorimetry)))
-            for relabel in ("relabel", "phrelabel"):
+            for phcaps in ("phcaps", "phcaps709"):
+                self.pipeline.get_by_name(phcaps).set_property("caps", Gst.Caps.from_string(branch_caps(self.colorimetry)))
+            for relabel in ("relabel", "phrelabel", "phrelabel709"):
                 self.pipeline.get_by_name(relabel).set_property(
                     "caps", Gst.Caps.from_string(f"video/x-raw,colorimetry={self.colorimetry}"))
             self.pipeline.get_by_name("lanecaps").set_property("caps", Gst.Caps.from_string(branch_caps(self.colorimetry)))
@@ -468,7 +485,22 @@ class OutputPipeline:
         if target != self._lane_alpha:
             self.lanepad.set_property("alpha", target)
             self._lane_alpha = target
+        target = self._ph709_alpha_target
+        if target != self._ph709_alpha:
+            self.ph709pad.set_property("alpha", target)
+            self._ph709_alpha = target
         return Gst.PadProbeReturn.OK
+
+    def set_values_matrix(self, matrix: str) -> None:
+        """Convert live video (and show the placeholder) as `matrix` values, for the app reading the camera
+        (colour.py). Callable from any thread; takes effect within a frame or two. The sink caps never change."""
+        if matrix not in MATRIX_VALUES or matrix == self.values_matrix:
+            return
+        self.values_matrix = matrix
+        self.pipeline.get_by_name("values").set_property(
+            "caps", Gst.Caps.from_string(branch_caps(MATRIX_VALUES[matrix])))
+        self._ph709_alpha_target = 1.0 if matrix == "bt709" else 0.0
+        log.info("colour: converting to %s for the app reading the camera", matrix.upper().replace("BT", "BT."))
 
     @property
     def lane_visible(self) -> bool:
@@ -512,16 +544,18 @@ class OutputPipeline:
         return "live" if recent and newest is not None and not newest.closed else "held"
 
     def phone_matrix(self) -> str:
-        """The colour matrix to ask the phone for (PROTOCOL.md CLIENT): BT.709 when the decoder and the
-        709->601 step both run on the GPU, BT.601 otherwise, so the CPU never does the conversion (~70% of a
-        core for a 709 stream, ~23% for a 601 one). Changes when a VA failure switches to software."""
-        return "bt709" if self.gpu_convert and self.decoder == "vah264dec" else "bt601"
+        """The colour matrix to ask the phone for (PROTOCOL.md CLIENT). When decoding and colour both run on
+        the GPU: BT.709 (standard HD; the GPU converts for free). Otherwise whatever the app reading the camera
+        wants (values_matrix), so the CPU never converts between matrices. Changes when a VA failure switches
+        to software, and when an app with another matrix opens the camera."""
+        return "bt709" if self.gpu_convert and self.decoder == "vah264dec" else self.values_matrix
 
     def snapshot(self) -> dict:
         return {
             "mode": self.mode(),
             "decoder": self.decoder,
             "phone_matrix": self.phone_matrix(),
+            "values_matrix": self.values_matrix,
             "convert": "vapostproc" if self.gpu_convert else "cpu",
             "lane_visible": self.lane_visible,
             "sink": self.sink_kind,

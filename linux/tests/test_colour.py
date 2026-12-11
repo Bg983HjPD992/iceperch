@@ -1,4 +1,5 @@
-"""Colour: live video reaches the device as BT.601 Y'CbCr values, whatever the stream's colorimetry.
+"""Colour: live video reaches the device as the reader's Y'CbCr values (BT.601 by default, BT.709 for the apps
+in colour.py), whatever the stream's colorimetry.
 
 Firefox displays the loopback as BT.601 limited range whatever its label (measured 2026-11-25, see
 pipeline.VALUES_COLORIMETRY). The phone sends standard BT.709 HD, so both decode paths must convert it;
@@ -50,7 +51,7 @@ def encode_solid_red(colorimetry: str, frames: int = 20) -> list[tuple[bytes, bo
 
 
 class ColourTest(unittest.TestCase):
-    def check_decoder(self, decoder: str, stream: str, gpu_convert: bool | None = None) -> None:
+    def check_decoder(self, decoder: str, stream: str, gpu_convert: bool | None = None, target: str = "bt601") -> None:
         if decoder not in PL.available_decoders():
             self.skipTest(f"{decoder} not available")
         if gpu_convert and not PL.gpu_convert_available():
@@ -68,8 +69,10 @@ class ColourTest(unittest.TestCase):
 
         out = OutputPipeline(sink="app", decoder=decoder, on_frame=on_frame, gpu_convert=gpu_convert)
         loop = LoopThread()
+        want = RED_709 if target == "bt709" else RED_601
         try:
             out.start()
+            out.set_values_matrix(target)
             aus = encode_solid_red(stream)
             self.assertTrue(aus and aus[0][1], "encoder did not start with a keyframe")
             branch = out.open_branch({"camera": "colour-test"})
@@ -81,9 +84,9 @@ class ColourTest(unittest.TestCase):
                 live = [c for c in centre if c[2] > 200]  # Cr high = red, not the grey placeholder
             self.assertTrue(live, f"no red frames reached the output ({decoder})")
             got = live[-1]
-            self.assertTrue(all(abs(a - b) <= TOLERANCE for a, b in zip(got, RED_601)),
-                            f"{decoder}, {stream} stream: device gets Y'CbCr {got}; want BT.601 {RED_601} "
-                            f"(unconverted BT.709 would be {RED_709})")
+            self.assertTrue(all(abs(a - b) <= TOLERANCE for a, b in zip(got, want)),
+                            f"{decoder}, {stream} stream, {target} reader: device gets Y'CbCr {got}; want {want} "
+                            f"(BT.601 {RED_601}, BT.709 {RED_709})")
         finally:
             out.stop()
             loop.stop()
@@ -112,6 +115,23 @@ class ColourTest(unittest.TestCase):
 
     def test_software_path_passes_phone_bt601_stream(self):
         self.check_decoder("avdec_h264", PHONE_601, gpu_convert=False)
+
+    # A reader that displays the camera as BT.709 (colour.py: Chrome, Chromium, OBS) gets BT.709 values.
+    def test_va_path_bt709_reader(self):
+        self.check_decoder("vah264dec", "bt709", gpu_convert=True, target="bt709")
+
+    def test_software_decoder_gpu_convert_bt709_reader(self):
+        self.check_decoder("avdec_h264", "bt709", gpu_convert=True, target="bt709")
+
+    def test_software_path_bt709_reader(self):
+        self.check_decoder("avdec_h264", "bt709", gpu_convert=False, target="bt709")
+
+    def test_software_path_phone_bt601_stream_bt709_reader(self):
+        # The phone was asked for 601 for an earlier reader and switches at its next IDR: until then convert.
+        self.check_decoder("avdec_h264", PHONE_601, gpu_convert=False, target="bt709")
+
+    def test_va_path_phone_bt601_stream_bt709_reader(self):
+        self.check_decoder("vah264dec", PHONE_601, gpu_convert=True, target="bt709")
 
     # CPU conversion in the branch: the configuration without vapostproc.
     def test_software_path_converts_bt709_stream(self):

@@ -108,11 +108,14 @@ class GpuKeeps709(ClientBase):
 class MatrixChoice(unittest.TestCase):
     def test_phone_matrix_rule(self):
         out = PL.OutputPipeline.__new__(PL.OutputPipeline)  # the rule only; no pipeline needed
-        for decoder, gpu, want in [("vah264dec", True, "bt709"), ("vah264dec", False, "bt601"),
-                                   ("avdec_h264", True, "bt601"), ("avdec_h264", False, "bt601"),
-                                   ("nvh264dec", True, "bt601")]:
-            out.decoder, out.gpu_convert = decoder, gpu
-            self.assertEqual(out.phone_matrix(), want, (decoder, gpu))
+        for decoder, gpu, reader, want in [
+                ("vah264dec", True, "bt601", "bt709"), ("vah264dec", True, "bt709", "bt709"),
+                ("vah264dec", False, "bt601", "bt601"), ("avdec_h264", True, "bt601", "bt601"),
+                ("avdec_h264", False, "bt601", "bt601"), ("nvh264dec", True, "bt601", "bt601"),
+                # software paths: whatever the reader wants, so the CPU never converts between matrices
+                ("avdec_h264", False, "bt709", "bt709"), ("vah264dec", False, "bt709", "bt709")]:
+            out.decoder, out.gpu_convert, out.values_matrix = decoder, gpu, reader
+            self.assertEqual(out.phone_matrix(), want, (decoder, gpu, reader))
 
 
 if __name__ == "__main__":

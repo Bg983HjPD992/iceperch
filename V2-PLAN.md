@@ -221,6 +221,16 @@ v1 assumes Ubuntu 24.04, Intel graphics and v4l2loopback 0.15.3. That covers one
    that way, so Chrome is ~10% off. First measure Chrome, Chromium, Zoom's native app and OBS with the
    patch test. Then either find one conversion acceptable to all, or choose per reader (the reader's process
    name is visible when it opens the device). Pick the simplest option that keeps Firefox within 2 units.
+   *Status 2026-12-11: done, per reader (owner's choice).* Measured with 75% bars read off the screen (real
+   windows; headless Chrome draws video differently and misled at first): Firefox and the Zoom desktop app
+   read the camera as BT.601, Chrome 159, Chromium 158 and OBS 32.2 (YUYV) as BT.709, so no single
+   conversion suits all. `linux/iceperch/colour.py` maps the reader's process name (`chrome`, `chromium`,
+   `obs` → 709; anything else → 601, v1's behaviour) and the service switches the lane's conversion and a
+   second placeholder copy before the phone resumes; on the software path CLIENT asks the phone for the
+   reader's matrix. After: all five within 2 units. OBS's default format (libv4l-emulated BGR3) is
+   washed out whatever we send; the support page says to pick YUYV 4:2:2. Still unmeasured: Electron apps
+   (Discord, Slack, Signal), Teams/Zoom as Flatpak or Snap, apps using the PipeWire camera portal (they show
+   up as the portal and get BT.601).
 - Test: open and close the camera in Firefox 10 times: the phone pauses and resumes each time, video in
   < 1 s, the indicator matches. `iceperch doctor` reports correctly with each link in the chain broken in turn.
 

@@ -59,7 +59,9 @@
 <dd><p>Iceperch uses the v4l2loopback kernel module. If it was built by DKMS and Secure Boot is on, the kernel refuses it until you enrol the signing key: Ubuntu asks you to set a one-time password while installing <code>v4l2loopback-dkms</code>, and the blue "MOK management" screen at the next reboot asks for it (choose "Enroll MOK"). Check with <code>mokutil --sb-state</code> and <code>sudo modprobe v4l2loopback</code>. If you're stuck, <a href="https://github.com/Bg983HjPD992/iceperch/issues/new/choose">report it</a> with what those commands print.</p></dd>
 
 <dt id="apps">Which browsers and apps work?</dt>
-<dd><p>Anything that uses a normal webcam on Linux should: tested so far in Firefox and Chrome, which covers Zoom, Teams, Google Meet and Jitsi in the browser. Desktop apps that list cameras, such as OBS Studio, should see it too (not tested yet). Snap and Flatpak apps may need permission to use cameras. If one doesn't work, please report it.</p></dd>
+<dd><p>Anything that uses a normal webcam on Linux should. Tested: Firefox, Chrome and Chromium (which covers Zoom, Teams, Google Meet and Jitsi in the browser), the Zoom desktop app, and OBS Studio. Apps don't all read a camera's colours the same way, so Iceperch adjusts the colours for the app that has the camera open; it knows these ones, and gives any other app the colours Firefox and Zoom expect. If colours look a little off (too strong or too pale) in another app, please report it with the app's name.</p>
+<p><strong>OBS Studio:</strong> in the Video Capture Device source, set <strong>Video Format</strong> to <strong>YUYV 4:2:2</strong>. OBS's own default for this camera is a converted format that makes the picture look washed out.</p>
+<p>Snap and Flatpak apps may need permission to use cameras. If an app doesn't work, please report it.</p></dd>
 </dl>
 </main>
 <footer class="site">

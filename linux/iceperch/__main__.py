@@ -85,7 +85,14 @@ def cmd_run(args: argparse.Namespace) -> int:
         server.stop()
         raise
     from .viewers import DeviceViewers, Viewers
-    viewers = DeviceViewers(device) if args.sink == "v4l2" else Viewers()  # fake sink: never pause
+    from .colour import matrix_for
+
+    def readers_changed(names: list[str]) -> None:
+        if names:  # convert for the app that opened the camera (colour.py); keep it after it closes
+            output.set_values_matrix(matrix_for(names))
+
+    # fake sink: never pause, never a reader
+    viewers = DeviceViewers(device, on_change=readers_changed) if args.sink == "v4l2" else Viewers()
     viewers.start()
     receiver = Receiver(args.connect, output, viewers)
     receiver.start()

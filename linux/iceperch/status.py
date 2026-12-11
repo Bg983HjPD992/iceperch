@@ -200,6 +200,7 @@ def build_snapshot(*, version: str, started_at: float, output, receiver, meter: 
             "output_fps": r("output"),
             "module_version": loopback_module_version(),
             "viewers": viewers or [],
+            "values_matrix": out.get("values_matrix"),
         },
         "phone": {
             "state": s.state,
@@ -277,7 +278,8 @@ def format_status(st: dict) -> str:
     lines.append(f"  decoder  {decoder}" + "".join(f", {x}" for x in (convert, asked) if x))
     used_by = ", ".join(cam.get("viewers") or [])
     resume = ph.get("resume_ms")
-    lines.append(f"  viewers  {used_by or 'none'}"
+    values = {"bt601": "BT.601", "bt709": "BT.709"}.get(cam.get("values_matrix") or "", "")
+    lines.append(f"  viewers  {used_by or 'none'}" + (f" (colour converted to {values})" if values else "")
                  + (f"; last resume: video {resume} ms after the camera was opened" if resume is not None else ""))
     lines.append(f"  drops    {sm['dropped_waiting_for_keyframe']} frames waiting for a keyframe; "
                  f"{ph['connects']} connection{'s' if ph['connects'] != 1 else ''} since start")
