@@ -108,6 +108,25 @@ v1 assumes Ubuntu 24.04, Intel graphics and v4l2loopback 0.15.3. That covers one
 - **Decoding:** pick the decoder at startup, in this order: VA-API (Intel, AMD), `nvh264dec` (NVIDIA with
   the proprietary driver), software. Record the choice in `iceperch status`. The GPU 709→601 colour step
   needs a matching path on each (or a software conversion that stays under ~30% of a core).
+- **The phone sends BT.601 when the laptop decodes in software** (decided 2026-12-10). Today the software
+  path costs ~70% of a core on the owner's laptop, almost all of it the 709→601 conversion Firefox needs, not
+  the decoding; a stream that is already 601 costs ~23% (the laptop already passes a 601-tagged stream
+  through unconverted: `test_colour`'s "passes bt601 stream" cases).
+  - New laptop → phone message `CLIENT` (UTF-8 JSON), sent once right after HELLO and again if the decoder
+    changes (e.g. a VA failure mid-run switches to software): `{"matrix": "bt601"}` with software decoding,
+    `{"matrix": "bt709"}` with a hardware path that converts on the GPU. Fields may be added later.
+  - The phone converts on its own GPU (`VTPixelTransferSession` or Core Image; the camera delivers 709), tags
+    the buffers and the SPS VUI as BT.601, and starts the new matrix at the next IDR. No FORMAT change: the
+    laptop reads the colour from the stream, as it already does.
+  - Compatibility: unknown message types are skipped, so an older phone ignores `CLIENT` and keeps sending
+    709 (the laptop still converts, slower); a newer phone that never receives `CLIENT` keeps sending 709. No
+    `proto` bump needed for this alone. PROTOCOL.md change, both sides in one commit.
+  - Hardware paths stay on 709: their GPU conversion is cheap, and 709 is the correct HD standard if a later
+    output path wants it.
+  - Test: fakephone honours `CLIENT` (it can already send 601); the service forced to software sends
+    `bt601` and stays under ~30% of a core live; a VA-to-software fallback mid-run switches the phone at the
+    next IDR with no visible colour shift in Firefox (colour patches within 2 units, as in v1); phoneprobe
+    on the Mac checks the VUI after sending `CLIENT`.
 - **v4l2loopback:** handle 0.12 (Debian, older Ubuntu, Mint), 0.13+ and the module missing entirely, with a
   clear message in each case. Never break another app's loopback device.
 - **usbmuxd:** check it is installed and running from udev on Fedora and Arch as well as Ubuntu.
