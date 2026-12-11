@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy policy: Iceperch</title>
+<meta name="description" content="Iceperch collects no data.">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="../favicon.ico" sizes="32x32">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+</head>
+<body>
+<header class="site">
+<div class="wrap">
+<a class="brand" href=".././"><img src="../assets/icon-192.png" alt="" width="40" height="40"><span class="wordmark">Iceperch</span></a>
+<nav class="site" aria-label="Site">
+<ul>
+<li><a href="../linux/">Set up Linux</a></li>
+<li><a href="../support/">Support</a></li>
+<li><a href="../privacy/" aria-current="page">Privacy</a></li>
+</ul>
+</nav>
+</div>
+</header>
+<main class="wrap">
+<!-- This text must match PRIVACY.md in the repository word for word; linux/tests/test_site_privacy.py checks it.
+     Change PRIVACY.md first, then copy the change here. -->
+<h1>Privacy policy</h1>
+<p>Iceperch (the iPhone app and the Linux service) collects no data.</p>
+<ul>
+<li><strong>Camera.</strong> The app uses the camera only while it is open on screen, and sends the video only through the
+  USB cable to the computer it is plugged into. The app accepts connections on the phone's loopback
+  interface only, which is reachable through the cable and not from Wi-Fi or the internet.</li>
+<li><strong>Who can ask for the video.</strong> The stream has no password or pairing yet. While Iceperch is open on
+  screen, a computer the phone is plugged into can receive the video, and so could another app running on
+  the same phone, because apps on one phone share the loopback interface. Nothing is sent while Iceperch
+  is closed or in the background, so close it when you are not using it, and don't leave it open while
+  the phone is plugged into a computer you don't trust.</li>
+<li><strong>Dark screen.</strong> After 10 seconds the app darkens the screen to save power while the camera keeps
+  running. A small "Live" line stays visible whenever video is being sent.</li>
+<li><strong>No accounts, analytics, ads or tracking.</strong> The app makes no internet connections and contains no
+  third-party code.</li>
+<li><strong>Nothing stored.</strong> Video is not recorded or saved. The only thing the app remembers is which camera
+  (front or rear) you used last, on the phone itself.</li>
+<li><strong>The Linux service</strong> receives the video over USB and hands it to a virtual camera on the same computer.
+  It sends nothing anywhere else and keeps no recordings.</li>
+</ul>
+<p>Questions: open an issue on the <a href="https://github.com/Bg983HjPD992/iceperch/issues">project's repository</a>.</p>
+<p>Last updated: 2026-12-10.</p>
+</main>
+<footer class="site">
+<div class="wrap">
+<p>Iceperch is free and open source (MIT): <a href="https://github.com/Bg983HjPD992/iceperch">source on GitHub</a>. Contact: <a href="mailto:hello@iceperch.com">hello@iceperch.com</a>.</p>
+<p>Logo drawn by the developer's kid. Wordmark set in Fira Sans (<a href="../assets/fonts/OFL.txt">SIL Open Font License</a>).</p>
+<p>iPhone is a trademark of Apple Inc. Iceperch is not affiliated with Apple.</p>
+</div>
+</footer>
+</body>
+</html>

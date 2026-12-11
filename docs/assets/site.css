@@ -1,0 +1,68 @@
+/* Iceperch site. Hand-written, no build step. Every page also reads fine without this file. */
+@font-face {
+  font-family: "Fira Sans Iceperch";
+  src: url("fonts/FiraSans-ExtraBold-latin.woff2") format("woff2");
+  font-weight: 800;
+  font-display: swap;
+}
+:root {
+  --navy: #0E1B2C; --white: #F4F8FB; --orange: #F29A38; --lens: #BFE0FA;
+  --bg: var(--white); --fg: var(--navy); --muted: #3D4D61; --link: #1F5E9C;
+  --code-bg: #FFFFFF; --code-border: #9CCDF0; --rule: #C9DCEC;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: var(--navy); --fg: var(--white); --muted: #B8C7D6; --link: var(--lens);
+    --code-bg: #08121F; --code-border: #2C4A6B; --rule: #24384F;
+  }
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; background: var(--bg); color: var(--fg);
+  font: 1.0625rem/1.6 system-ui, -apple-system, "Segoe UI", Ubuntu, Cantarell, "Noto Sans", sans-serif;
+}
+a { color: var(--link); text-underline-offset: 0.15em; }
+a:focus-visible { outline: 3px solid var(--orange); outline-offset: 2px; }
+.wrap { max-width: 44rem; margin: 0 auto; padding: 0 1.1rem; }
+header.site {
+  background: linear-gradient(#9CCDF0, #5D9CD4);
+  padding: 0.6rem 0;
+}
+header.site .wrap { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+.brand { display: flex; align-items: center; gap: 0.55rem; text-decoration: none; color: var(--navy); }
+.brand img { width: 40px; height: 40px; border-radius: 9px; }
+.wordmark { font-family: "Fira Sans Iceperch", "Fira Sans", system-ui, sans-serif; font-weight: 800; font-size: 1.6rem; letter-spacing: 0.01em; }
+nav.site ul { list-style: none; margin: 0; padding: 0; display: flex; gap: 1.1rem; }
+nav.site a { color: var(--navy); font-weight: 600; text-decoration: none; padding: 0.4rem 0; }
+nav.site a:hover, nav.site a[aria-current] { text-decoration: underline; text-decoration-color: var(--navy); text-decoration-thickness: 2px; }
+main { padding: 1.5rem 0 2.5rem; }
+h1, h2, h3 { line-height: 1.25; }
+h1 { font-size: 1.9rem; margin: 0.4rem 0 0.8rem; }
+h2 { font-size: 1.35rem; margin-top: 2.2rem; padding-top: 1rem; border-top: 1px solid var(--rule); }
+h3 { font-size: 1.1rem; margin-top: 1.6rem; }
+.hero { margin-top: 0.4rem; }
+.hero img { display: block; width: 100%; height: auto; border-radius: 12px; }
+.tagline { font-size: 1.3rem; font-weight: 600; margin: 1.1rem 0 0.4rem; }
+.status { display: inline-block; background: var(--orange); color: var(--navy); font-weight: 700;
+  border-radius: 999px; padding: 0.1rem 0.7rem; font-size: 0.9rem; }
+.muted { color: var(--muted); }
+ul.points li { margin: 0.35rem 0; }
+.buttons { display: flex; flex-wrap: wrap; gap: 0.7rem; margin: 1.4rem 0; padding: 0; list-style: none; }
+.buttons a { display: inline-block; padding: 0.7rem 1.1rem; border-radius: 10px; font-weight: 700;
+  text-decoration: none; border: 2px solid var(--link); color: var(--link); min-height: 44px; }
+.buttons a.primary { background: var(--orange); border-color: var(--orange); color: var(--navy); }
+/* Commands: one tap selects the whole command (no JavaScript needed to copy). */
+pre {
+  background: var(--code-bg); border: 2px solid var(--code-border); border-radius: 10px;
+  padding: 0.9rem 1rem; overflow-x: auto; font-size: 1rem; line-height: 1.5; margin: 0.6rem 0 0.3rem;
+}
+pre code { -webkit-user-select: all; user-select: all; white-space: pre-wrap; word-break: break-word; }
+code { font-family: ui-monospace, "Ubuntu Mono", "DejaVu Sans Mono", Menlo, monospace; font-size: 0.95em; }
+.hint { font-size: 0.9rem; color: var(--muted); margin: 0 0 1rem; }
+ol.steps > li { margin: 0.6rem 0 1.2rem; }
+dt { font-weight: 700; margin-top: 1.4rem; }
+dd { margin: 0.3rem 0 0; }
+footer.site { border-top: 1px solid var(--rule); padding: 1.2rem 0 2rem; font-size: 0.9rem; color: var(--muted); }
+footer.site p { margin: 0.3rem 0; }

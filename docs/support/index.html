@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Support: Iceperch</title>
+<meta name="description" content="Help with Iceperch, the iPhone webcam for Linux.">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="../favicon.ico" sizes="32x32">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+</head>
+<body>
+<header class="site">
+<div class="wrap">
+<a class="brand" href=".././"><img src="../assets/icon-192.png" alt="" width="40" height="40"><span class="wordmark">Iceperch</span></a>
+<nav class="site" aria-label="Site">
+<ul>
+<li><a href="../linux/">Set up Linux</a></li>
+<li><a href="../support/" aria-current="page">Support</a></li>
+<li><a href="../privacy/">Privacy</a></li>
+</ul>
+</nav>
+</div>
+</header>
+<main class="wrap">
+<h1>Support</h1>
+<ul class="buttons">
+<li><a class="primary" href="https://github.com/Bg983HjPD992/iceperch/issues/new/choose">Report a bug or beta result</a></li>
+<li><a href="mailto:hello@iceperch.com">Email hello@iceperch.com</a></li>
+</ul>
+<p>Bug reports and beta results go on GitHub, where others with the same problem can find them; please include your distribution, graphics card and what <code>iceperch status</code> says. For anything else, email <a href="mailto:hello@iceperch.com">hello@iceperch.com</a>.</p>
+<p>Not installed yet? Start with <a href="../linux/">Set up your computer</a>.</p>
+
+<h2 id="faq">Common problems</h2>
+<dl>
+<dt id="no-camera">"iPhone Camera" isn't in my browser's or app's camera list</dt>
+<dd><p>Run <code>iceperch status</code>. If the service isn't running, run the installer again (<a href="../linux/#install">step 1</a>); it tells you what's wrong. If it is running, close and reopen the browser or app, then pick "iPhone Camera" in its camera settings. In Chrome, Zoom and Teams the camera only appears while the service is running, so check it is before opening them.</p></dd>
+
+<dt id="app-not-open">The iPhone is plugged in but there's no video</dt>
+<dd><p>The Iceperch app has to be open on the phone's screen: iPhones stop the camera for apps in the background, so you'll see the "iPhone not connected" picture until you open it. The first time, also make sure you tapped <strong>Trust</strong> on the phone. Video comes back on its own when you open the app; you don't need to restart anything on the computer.</p></dd>
+
+<dt id="iriun">The installer stopped because of Iriun (or another virtual camera)</dt>
+<dd><p>That's on purpose: it won't change another app's settings without asking. Run <code>iceperch/linux/install/install.sh --disable-conflicting</code> to set the other app's settings aside (renamed, never deleted). <code>--uninstall</code> puts them back. See <a href="../linux/#iriun">the setup page</a>.</p></dd>
+
+<dt id="secure-boot">The virtual camera module won't load (Secure Boot)</dt>
+<dd><p>Iceperch uses the v4l2loopback kernel module. If it was built by DKMS and Secure Boot is on, the kernel refuses it until you enrol the signing key: Ubuntu asks you to set a one-time password while installing <code>v4l2loopback-dkms</code>, and the blue "MOK management" screen at the next reboot asks for it (choose "Enroll MOK"). Check with <code>mokutil --sb-state</code> and <code>sudo modprobe v4l2loopback</code>. If you're stuck, <a href="https://github.com/Bg983HjPD992/iceperch/issues/new/choose">report it</a> with what those commands print.</p></dd>
+
+<dt id="apps">Which browsers and apps work?</dt>
+<dd><p>Anything that uses a normal webcam on Linux should: tested so far in Firefox and Chrome, which covers Zoom, Teams, Google Meet and Jitsi in the browser. Desktop apps that list cameras, such as OBS Studio, should see it too (not tested yet). Snap and Flatpak apps may need permission to use cameras. If one doesn't work, please report it.</p></dd>
+</dl>
+</main>
+<footer class="site">
+<div class="wrap">
+<p>Iceperch is free and open source (MIT): <a href="https://github.com/Bg983HjPD992/iceperch">source on GitHub</a>. Contact: <a href="mailto:hello@iceperch.com">hello@iceperch.com</a>.</p>
+<p>Logo drawn by the developer's kid. Wordmark set in Fira Sans (<a href="../assets/fonts/OFL.txt">SIL Open Font License</a>).</p>
+<p>iPhone is a trademark of Apple Inc. Iceperch is not affiliated with Apple.</p>
+</div>
+</footer>
+</body>
+</html>
