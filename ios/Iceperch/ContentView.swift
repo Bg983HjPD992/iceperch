@@ -1,14 +1,25 @@
 import AVFoundation
 import SwiftUI
 
-/// The app's one screen: camera preview, a status line, and a black overlay after 10 s. While an app on
-/// the laptop is viewing, a thin red border shows, dimmed or not; connected but paused, a neutral line.
-/// Tap: wake when dimmed, otherwise flip front/rear (the only control).
+/// The app's one screen (V2-PLAN.md "The phone screen"): the camera preview, and a bar along the bottom in
+/// portrait / a column down the right-hand side in landscape, holding the status line and the menu button
+/// (the mic button joins it in M5). A tap anywhere else flips front/rear; a tap in the bar outside a button
+/// does nothing, so a slightly-off tap never flips. After 10 s a black overlay hides it all; the first tap
+/// then only wakes the screen. While an app on the laptop is viewing, a thin red border shows, dimmed or not.
 struct ContentView: View {
     let model: AppModel
     /// The 14 Pro's display corners (about 55 pt); on phones with tighter corners the border just looks
     /// a little more rounded. (The exact radius is only available through private API.)
     static let screenCornerRadius: CGFloat = 55
+    /// The bar's height above the safe area (portrait) / the column's width (landscape).
+    static let barSize: CGFloat = 70
+    /// Touch area of a bar button; the visible button inside it is `buttonSize`.
+    static let slotSize: CGFloat = 60
+    static let buttonSize: CGFloat = 46
+
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @State private var showMenu = false
+    @State private var showSetupCard = false
 
     var body: some View {
         ZStack {
@@ -16,29 +27,12 @@ struct ContentView: View {
             PreviewView(layer: model.camera.previewLayer)
                 .ignoresSafeArea()
                 .opacity(0.6)  // a dimmed preview: enough to aim the phone
-            VStack(spacing: 6) {
-                Spacer()
-                Text(model.status)
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                Text(model.detail.isEmpty ? "\(model.cameraName) camera · tap to flip" : "\(model.cameraName) camera · \(model.detail)")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.gray)
+            if verticalSizeClass == .compact { landscape } else { portrait }
+            if showSetupCard {
+                SetupCard { showSetupCard = false }
+                    .transition(.opacity)
             }
-            .padding(.bottom, 24)
-            .shadow(color: .black, radius: 4)
-            if model.dimmed {
-                Color.black.ignoresSafeArea()
-                // The camera keeps running behind the dark screen: never look "off" while video is going out.
-                VStack {
-                    Spacer()
-                    Text(model.dimmedLine)
-                        .font(.caption)
-                        .foregroundStyle(model.live ? .red : .gray)
-                        .modifier(SlowPulse())
-                }
-                .padding(.bottom, 24)
-            }
+            if model.dimmed { dimmedOverlay }
             if model.live {
                 // V2-PLAN M2.2: a thin red border while an app on the laptop is viewing (between RESUME and
                 // PAUSE), dimmed or not. Not a control: taps go through it.
@@ -50,10 +44,157 @@ struct ContentView: View {
                     .accessibilityLabel("Live: an app on the computer is showing this camera")
             }
         }
-        .contentShape(Rectangle())
-        .onTapGesture { model.tapped() }
+        .animation(.easeOut(duration: 0.15), value: showSetupCard)
+        .sheet(isPresented: $showMenu) { MenuSheet() }
+        // No dimming while the menu or the card is open: the user is reading it.
+        .onChange(of: showMenu || showSetupCard) { _, open in model.setOverlayOpen(open) }
         .persistentSystemOverlays(.hidden)
         .statusBarHidden()
+    }
+
+    // MARK: layouts
+
+    private var portrait: some View {
+        VStack(spacing: 0) {
+            flipArea
+            HStack(spacing: 0) {
+                micSlot
+                statusLine
+                    .frame(maxWidth: .infinity)
+                menuButton
+            }
+            .padding(.horizontal, 10)
+            .frame(height: Self.barSize)
+            .background(barBackground.ignoresSafeArea(edges: .bottom))
+            .contentShape(Rectangle())
+            .onTapGesture { model.touched() }  // never flips
+        }
+    }
+
+    /// The column takes no text, so the status line sits at the bottom of the picture. It is a plain label
+    /// (a tap on it flips, like the rest of the picture) except for the first-run hint, which is a button.
+    private var landscape: some View {
+        HStack(spacing: 0) {
+            flipArea
+                .overlay(alignment: .bottom) {
+                    statusLine
+                        .padding(.horizontal, 24)
+                        .padding(.bottom, 14)
+                }
+            VStack(spacing: 0) {
+                micSlot
+                Spacer(minLength: 0)
+                menuButton
+            }
+            .padding(.vertical, 12)
+            .frame(width: Self.barSize)
+            .frame(maxHeight: .infinity)
+            .background(barBackground.ignoresSafeArea(edges: [.vertical, .trailing]))
+            .contentShape(Rectangle())
+            .onTapGesture { model.touched() }  // never flips
+        }
+    }
+
+    // MARK: pieces
+
+    /// Everything outside the bar: a tap flips the camera. It reaches under the safe areas next to it.
+    private var flipArea: some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .ignoresSafeArea()
+            .onTapGesture { model.tapped() }
+            .accessibilityElement()
+            .accessibilityLabel("Camera picture")
+            .accessibilityHint("Switches between the front and back cameras")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { model.tapped() }
+    }
+
+    private var barBackground: some View { Color.black.opacity(0.45) }
+
+    /// Kept free for the microphone button (M5), so the status line stays centred.
+    private var micSlot: some View {
+        Color.clear.frame(width: Self.slotSize, height: Self.slotSize)
+    }
+
+    private var menuButton: some View {
+        Button {
+            model.touched()
+            showMenu = true
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: Self.buttonSize, height: Self.buttonSize)
+                .background(Circle().fill(.white.opacity(0.18)))
+                .frame(width: Self.slotSize, height: Self.slotSize)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Menu")
+        .accessibilityHint("Help and About")
+    }
+
+    @ViewBuilder private var statusLine: some View {
+        if let hint = model.setupHint {
+            Button {
+                model.touched()
+                showSetupCard = true
+            } label: {
+                Text(Self.underliningAddress(hint))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(3)
+                    .minimumScaleFactor(0.8)
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .shadow(color: .black, radius: 4)
+            .accessibilityHint("Shows the address to open on your computer")
+        } else {
+            VStack(spacing: 3) {
+                Text(model.status)
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                Text(model.detail.isEmpty ? "\(model.cameraName) camera · tap the picture to flip"
+                                          : "\(model.cameraName) camera · \(model.detail)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.gray)
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .shadow(color: .black, radius: 4)
+        }
+    }
+
+    private var dimmedOverlay: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            // The camera keeps running behind the dark screen: never look "off" while video is going out.
+            VStack {
+                Spacer()
+                Text(model.dimmedLine)
+                    .font(.caption)
+                    .foregroundStyle(model.live ? .red : .gray)
+                    .modifier(SlowPulse())
+            }
+            .padding(.bottom, 24)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { model.touched() }  // the first tap only wakes
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel(model.dimmedLine)
+    }
+
+    /// The hint with its web address underlined, so the line reads as something to tap.
+    static func underliningAddress(_ text: String) -> AttributedString {
+        var attributed = AttributedString(text)
+        if let range = attributed.range(of: SetupCard.address) {
+            attributed[range].underlineStyle = .single
+        }
+        return attributed
     }
 }
 

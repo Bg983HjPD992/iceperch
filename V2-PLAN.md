@@ -107,7 +107,9 @@ Portrait                          Landscape (island side varies)
   the phone has connected to a laptop.
   - *About:* version, "Logo drawn by the developer's kid", open-source licences, privacy policy.
 
-The menu, Help and About can come with the first TestFlight build (M3); pairing and Forget arrive in M4,
+Built 2026-12-11 (ios/PLAN.md step 11): bar/column, menu with Help and About, first-run line, card and
+plugged-in hint. In landscape the status line sits at the bottom of the picture, since the column has no
+room for text. The menu, Help and About can come with the first TestFlight build (M3); pairing and Forget arrive in M4,
 the mic button in M5, the Pro entry in M6.
 
 ## Early beta (decided 2026-12-10)
@@ -457,8 +459,8 @@ Windows and macOS clients, Android phones.
 ## Open questions for the owner
 
 - The desktop's GPU, distro and kernel (sets M1's first target).
-- What the mic and menu buttons look like over the 0.6-opacity preview (placement is decided: see "The phone
-  screen").
+- What the mic button looks like over the 0.6-opacity preview. (Decided 2026-12-11, menu and bar: a 45% black
+  bar/column, a 46 pt translucent ⋯ circle; checked on the phone.)
 
 Decided 2026-12-10: the Pro price is a flat $0.99, one product.
 

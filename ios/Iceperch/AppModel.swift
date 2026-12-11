@@ -7,6 +7,9 @@ import UIKit
 @MainActor @Observable
 final class AppModel {
     static let dimAfter: TimeInterval = 10
+    /// How long the phone charges with nobody connecting before the plugged-in hint shows.
+    static let pluggedHintAfter: TimeInterval = 10
+    nonisolated static let everConnectedKey = "everConnected"
     /// Heat step-down bitrate (1280×720); 1080p uses 25 Mbps.
     nonisolated static let hotBitrate = 8_000_000
     nonisolated static let normalBitrate = 25_000_000
@@ -20,6 +23,21 @@ final class AppModel {
     private(set) var live = false
     /// A laptop is connected (viewing or paused).
     private(set) var connected = false
+
+    /// Whether this phone has ever been connected to a laptop (remembered). Until it has, the waiting line
+    /// points to the setup page (V2-PLAN.md "The phone screen", first run). Test with `-everConnected NO`.
+    private(set) var everConnected = UserDefaults.standard.bool(forKey: AppModel.everConnectedKey)
+    /// Charging for ~10 s with no laptop connecting, on a phone that never has: plugged into a computer
+    /// without Iceperch (or into a wall charger; the wording covers both).
+    private(set) var pluggedNothingConnecting = false
+
+    /// The first-run line, shown instead of the status while waiting on a phone that has never connected.
+    var setupHint: String? {
+        guard !everConnected, !connected, !cameraDenied else { return nil }
+        return pluggedNothingConnecting
+            ? "Plugged into a computer? Set up Iceperch on it: iceperch.com/linux"
+            : "First time? On your computer, open iceperch.com/linux"
+    }
 
     /// The one line on the dimmed screen.
     var dimmedLine: String {
@@ -37,6 +55,10 @@ final class AppModel {
     private var savedBrightness: CGFloat?
     private var thermalObserver: NSObjectProtocol?
     private var thermalCycle: Timer?
+    private var batteryObserver: NSObjectProtocol?
+    private var chargingTimer: Timer?
+    /// The menu or the setup card is open: don't dim under it.
+    private var overlayOpen = false
 
     init() {
         let device = Self.deviceModel()
@@ -84,6 +106,11 @@ final class AppModel {
         }
         thermalChanged()
         startThermalCycleIfAsked()
+        batteryObserver = NotificationCenter.default.addObserver(
+            forName: UIDevice.batteryStateDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.chargingChanged() }
+        }
         encoder.onOutput = { out in
             server.sendFrame(Encode.frame(ptsUs: out.ptsUs, accessUnit: out.annexB, keyframe: out.keyframe),
                              keyframe: out.keyframe)
@@ -100,8 +127,13 @@ final class AppModel {
                     if !ok { self.status = "Camera access needed"; self.detail = "Settings → Iceperch → Camera" }
                 }
             }
+            UIDevice.current.isBatteryMonitoringEnabled = !everConnected
+            chargingChanged()
             wake()
         } else {
+            chargingTimer?.invalidate()
+            chargingTimer = nil
+            pluggedNothingConnecting = false
             camera.stop()
             server.stop()
             encoder.invalidate()
@@ -110,13 +142,46 @@ final class AppModel {
         }
     }
 
-    /// The one control. Dimmed: wake the screen. Awake: flip front/rear.
+    /// A tap on the picture. Dimmed: wake the screen. Awake: flip front/rear.
     func tapped() {
         if dimmed {
             wake()
         } else {
             camera.flipCamera()
             wake()
+        }
+    }
+
+    /// Any other touch (the bar, a button, the dimmed screen): wake, never flip.
+    func touched() { wake() }
+
+    func setOverlayOpen(_ open: Bool) {
+        overlayOpen = open
+        if open { dimTimer?.invalidate() } else { wake() }
+    }
+
+    // MARK: plugged in, nothing connecting (V2-PLAN.md "The phone screen")
+
+    /// Only for a phone that has never connected: once one has, the hint never shows again.
+    private func chargingChanged() {
+        let state = UIDevice.current.batteryState
+        let charging = state == .charging || state == .full
+        guard charging, !everConnected else {
+            chargingTimer?.invalidate()
+            chargingTimer = nil
+            pluggedNothingConnecting = false
+            return
+        }
+        guard chargingTimer == nil, !pluggedNothingConnecting else { return }
+        chargingTimer = Timer.scheduledTimer(withTimeInterval: Self.pluggedHintAfter, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.chargingTimer = nil
+                let state = UIDevice.current.batteryState
+                if (state == .charging || state == .full) && !self.connected && !self.everConnected {
+                    self.pluggedNothingConnecting = true
+                }
+            }
         }
     }
 
@@ -177,7 +242,7 @@ final class AppModel {
     }
 
     private func dim() {
-        guard !dimmed, Date().timeIntervalSince(lastTouch) >= Self.dimAfter - 0.5 else { return }
+        guard !dimmed, !overlayOpen, Date().timeIntervalSince(lastTouch) >= Self.dimAfter - 0.5 else { return }
         dimmed = true
         if let screen = Self.screen {
             savedBrightness = screen.brightness
@@ -205,6 +270,12 @@ final class AppModel {
         } else {
             live = false
             connected = false
+        }
+        if connected && !everConnected {
+            everConnected = true
+            pluggedNothingConnecting = false
+            UserDefaults.standard.set(true, forKey: Self.everConnectedKey)
+            UIDevice.current.isBatteryMonitoringEnabled = false
         }
         guard !cameraDenied else { return }
         switch state {
