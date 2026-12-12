@@ -1,0 +1,31 @@
+# Arch package (AUR). Same rules as the .deb (V2-PLAN M3): never touches other apps' files, nothing left
+# after removal. Maintainer: Iceperch <hello at iceperch dot com>
+pkgname=iceperch
+pkgver=0.2.0
+pkgrel=1
+pkgdesc="iPhone as a webcam: the computer side (virtual camera + per-user service)"
+arch=(any)
+url="https://iceperch.com/"
+license=(MIT)
+depends=(python python-gobject gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav
+         usbmuxd kmod util-linux)
+optdepends=('v4l2loopback-dkms: the virtual camera kernel module (or a kernel that ships it)'
+            'libnotify: desktop notifications'
+            'gst-plugin-va: hardware decoding on Intel and AMD')
+install=iceperch.install
+source=("iceperch-$pkgver.tar.gz::https://github.com/Bg983HjPD992/iceperch/archive/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+    cd "iceperch-$pkgver"
+    local P=linux/install/package
+    install -Dm755 $P/usr/bin/iceperch "$pkgdir/usr/bin/iceperch"
+    install -Dm755 $P/usr/lib/iceperch/package-helper "$pkgdir/usr/lib/iceperch/package-helper"
+    install -d "$pkgdir/usr/lib/iceperch/iceperch"
+    install -m644 linux/iceperch/*.py linux/iceperch/placeholder.png "$pkgdir/usr/lib/iceperch/iceperch/"
+    install -Dm644 $P/usr/lib/modprobe.d/iceperch.conf "$pkgdir/usr/lib/modprobe.d/iceperch.conf"
+    install -Dm644 $P/usr/lib/modules-load.d/iceperch.conf "$pkgdir/usr/lib/modules-load.d/iceperch.conf"
+    install -Dm644 debian/iceperch.user.service "$pkgdir/usr/lib/systemd/user/iceperch.service"
+    install -Dm644 debian/iceperch.iceperch-camera.service "$pkgdir/usr/lib/systemd/system/iceperch-camera.service"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

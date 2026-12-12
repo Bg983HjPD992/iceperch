@@ -1,0 +1,32 @@
+H=/usr/lib/iceperch/package-helper
+
+post_install() {
+    $H migrate || true
+    systemctl daemon-reload || true
+    systemctl enable iceperch-camera.service >/dev/null 2>&1 || true
+    systemctl --global enable iceperch.service >/dev/null 2>&1 || true
+    $H camera || true
+    $H start-users || true
+}
+
+post_upgrade() {
+    $H migrate || true
+    systemctl daemon-reload || true
+    $H camera || true
+    $H start-users || true
+}
+
+pre_remove() {
+    $H stop-users || true
+    systemctl --global disable iceperch.service >/dev/null 2>&1 || true
+    systemctl disable iceperch-camera.service >/dev/null 2>&1 || true
+}
+
+post_remove() {
+    for f in /etc/modprobe.d/*.disabled-by-iceperch /etc/modprobe.d/*.disabled-by-phonecam; do
+        [ -e "$f" ] || continue
+        orig=${f%.disabled-by-iceperch}; orig=${orig%.disabled-by-phonecam}
+        [ -e "$orig" ] || mv "$f" "$orig"
+    done
+    systemctl daemon-reload || true
+}

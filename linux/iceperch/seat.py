@@ -55,7 +55,10 @@ class SeatWatcher:
             return True, "no logind: this user owns the camera"
         if st == "active":
             return True, "this user's session is active"
-        return False, "another user's session is active"
+        # "online": logged in but not in front (another user's session is, or this login is ssh/remote only);
+        # "lingering": no login at all, only the user manager.
+        return False, ("another user's session is active, or this user is not logged in at the screen "
+                       f"(logind: {st})")
 
     # -- logind -----------------------------------------------------------
     def _failed(self, e: Exception) -> None:
