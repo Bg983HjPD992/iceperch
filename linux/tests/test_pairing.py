@@ -40,6 +40,10 @@ VECTORS = {
     "pair_ok_mac": "7f8d980037d1f5bd2e8f0871fff78c17d0477950acb33792ed4346cc992b790c",
     "auth_laptop": "2d20610ad8f8b9b505a080d11df9f43b811bb78f71c18f498ef9d139240192ef",
     "auth_phone": "998775febd17316251e3dda34b35dce59124cf9810acb165c7bf82b034482b1e",
+    "traffic_phone": "e083a964b8260feddf0f3bc69085f897d17d10d20a9791949b8aa94c4e3d939b",
+    "traffic_laptop": "b9b36377f4993e79eaf3fb3f74e716822f584f56f4bf11b69d13e2a0a5f99a42",
+    "sealed_0": "50432000000000184024f24f4f3e4a747a44193fe64ad655c5663a1553636c39",
+    "sealed_1": "5043210000000018bca5ceda83b2a0f7917e9392d3717c1a39a1dce8ce64fb6a",
 }
 
 
@@ -51,6 +55,8 @@ def compute_vectors() -> dict:
                       laptop_nonce=LAPTOP_NONCE, laptop_pub=laptop_pub, phone_pub=phone_pub)
     key = PA.pair_key(shared, t)
     ids = dict(phone_id=PHONE_ID, laptop_id=LAPTOP_ID, phone_nonce=PHONE_NONCE, laptop_nonce=AUTH_NONCE)
+    from_phone, to_phone = PA.traffic_keys(key, **ids)
+    sealer = PA.Sealer(from_phone)  # what the phone sends: a PING at counter 0, then a PONG at counter 1
     return {
         "laptop_pub": laptop_pub.hex(),
         "phone_pub": phone_pub.hex(),
@@ -62,6 +68,10 @@ def compute_vectors() -> dict:
         "pair_ok_mac": PA.pair_ok_mac(key, t).hex(),
         "auth_laptop": PA.auth_mac(key, "laptop", **ids).hex(),
         "auth_phone": PA.auth_mac(key, "phone", **ids).hex(),
+        "traffic_phone": from_phone.hex(),
+        "traffic_laptop": to_phone.hex(),
+        "sealed_0": sealer.seal(P.pack(P.MsgType.PING, (1).to_bytes(8, "big"))).hex(),
+        "sealed_1": sealer.seal(P.pack(P.MsgType.PONG, (2).to_bytes(8, "big"))).hex(),
     }
 
 
@@ -138,6 +148,19 @@ class Crypto(unittest.TestCase):
                              bytes.fromhex("f0f1f2f3f4f5f6f7f8f9"), 42)
         self.assertEqual(okm.hex(), "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf"
                                     "34007208d5b887185865")
+
+    def test_sealed_vectors_open(self):
+        """The laptop opens what the Swift sealer produced (PairingTests checks the same bytes)."""
+        r = P.MessageReader(P.MAX_PAYLOAD)
+        r.opener = PA.Opener(bytes.fromhex(VECTORS["traffic_phone"]))
+        r.feed(bytes.fromhex(VECTORS["sealed_0"] + VECTORS["sealed_1"]))
+        got = [(m.type, m.payload) for m in r]
+        self.assertEqual(got, [(P.MsgType.PING, (1).to_bytes(8, "big")), (P.MsgType.PONG, (2).to_bytes(8, "big"))])
+        r = P.MessageReader(P.MAX_PAYLOAD)
+        r.opener = PA.Opener(bytes.fromhex(VECTORS["traffic_phone"]))
+        r.feed(bytes.fromhex(VECTORS["sealed_1"]))  # dropped the first one
+        with self.assertRaises(P.ProtocolError):
+            list(r)
 
     def test_auth_macs_differ_by_role(self):
         v = compute_vectors()
@@ -274,7 +297,9 @@ class MiniPhone(threading.Thread):
                         continue
                     mac = bytes(32) if self.bad_auth else PA.auth_mac(key, "phone", **ids)
                     self.send(P.MsgType.AUTH_OK, {"mac": mac.hex()})
-                    self.send(P.MsgType.FORMAT, {"proto": 2, "device": "iPhone15,2", "camera": "rear"})
+                    to_laptop, _ = PA.traffic_keys(key, **ids)
+                    self.sock.sendall(PA.Sealer(to_laptop).seal(P.pack_json(
+                        P.MsgType.FORMAT, {"proto": 2, "device": "iPhone15,2", "camera": "rear"})))
                     return
 
 

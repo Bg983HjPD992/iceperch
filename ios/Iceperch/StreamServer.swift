@@ -314,7 +314,9 @@ final class StreamServer: @unchecked Sendable {
                 promptTimer = timer
                 queue.asyncAfter(deadline: .now() + Self.promptTimeout, execute: timer)
                 onPrompt(shown)
-            case .authenticated(let laptopID):
+            case .authenticated(let laptopID, let keys):
+                // AUTH_OK (the .send before this) went out in the clear; everything after it is sealed.
+                which.encrypt(keys)
                 authenticated(which, laptopID)
             }
         }
@@ -456,8 +458,14 @@ private final class Client: @unchecked Sendable {
     let handshake: PhoneHandshake
     /// Passed AUTH: only now does it get FORMAT, video and the rest, and may send large messages.
     var authenticated = false {
-        didSet { reader.maxPayload = authenticated ? Wire.maxPayload : Wire.maxPayloadBeforeAuth }
+        didSet {
+            reader.maxPayload = authenticated ? Wire.maxPayload + Wire.sealOverhead : Wire.maxPayloadBeforeAuth
+        }
     }
+    /// PROTOCOL.md "Encryption": set at AUTH, after AUTH_OK is queued. Every message sent after that is
+    /// sealed, and every message received after AUTH is opened; any failure closes the connection.
+    private var sealer: TrafficSealer?
+    private var opener: TrafficOpener?
     /// The laptop has sent at least one byte (see `clientClosed`).
     private(set) var receivedAny = false
     private var reader: MessageReader = {
@@ -499,8 +507,24 @@ private final class Client: @unchecked Sendable {
         pingTimer = timer
     }
 
+    func encrypt(_ keys: TrafficKeys) {
+        sealer = TrafficSealer(key: keys.toLaptop)
+        opener = TrafficOpener(key: keys.fromLaptop)
+    }
+
+    /// Sealed once encryption is on. Called in send order on the queue, so the counters match the wire.
+    private func sealed(_ data: Data) -> Data? {
+        guard sealer != nil else { return data }
+        do {
+            return try sealer!.seal(data)
+        } catch {
+            close("could not seal a message: \(error)")
+            return nil
+        }
+    }
+
     func send(_ data: Data) {
-        guard !closed else { return }
+        guard !closed, let data = sealed(data) else { return }
         connection.send(content: data, completion: .contentProcessed { [weak self] error in
             if let error { self?.close("send failed: \(error)") }
         })
@@ -508,7 +532,7 @@ private final class Client: @unchecked Sendable {
 
     /// REFUSED: send it, then close once it is out.
     func sendAndClose(_ data: Data) {
-        guard !closed else { return }
+        guard !closed, let data = sealed(data) else { return }
         connection.send(content: data, completion: .contentProcessed { [weak self] _ in
             self?.close("refused")
         })
@@ -539,6 +563,7 @@ private final class Client: @unchecked Sendable {
             awaitingKeyframe = false
             server?.log("link drained: resuming with a keyframe (\(droppedFrames) frames dropped so far)")
         }
+        guard let data = sealed(data) else { return }
         framesInFlight += 1
         connection.send(content: data, completion: .contentProcessed { [weak self] error in
             guard let self else { return }
@@ -572,7 +597,15 @@ private final class Client: @unchecked Sendable {
                 self.receivedAny = true
                 self.reader.feed(data)
                 do {
-                    while let message = try self.reader.next() { self.handle(message) }
+                    // handle(AUTH) turns the opener on before the next message is read.
+                    while var message = try self.reader.next() {
+                        if self.opener != nil { message = try self.opener!.open(message) }
+                        self.handle(message)
+                        if self.closed { return }
+                    }
+                } catch TrafficError.integrity {
+                    self.close("a message from the laptop failed its integrity check")
+                    return
                 } catch {
                     self.close("protocol error: \(error)")
                     return

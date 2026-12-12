@@ -15,8 +15,8 @@ other with an "update" message (see "Old and new").
 - Device port: **7341**.
 - USB (v1): the laptop reaches the phone's port through usbmuxd
   (`libusbmuxd` / `pymobiledevice3` usbmux connect, or `iproxy 7341 7341` during development).
-- Wi-Fi (2.0, M6): the phone advertises `_iceperch._tcp` over Bonjour; same port, same protocol,
-  plus an encryption layer on top of proto 2's pairing (to be specified in M6).
+- Wi-Fi (2.0, M6): the phone advertises `_iceperch._tcp` over Bonjour; same port, same protocol. Nothing
+  extra is needed for it: proto 2 already encrypts everything after AUTH on every transport (see "Encryption").
 - One client at a time. While no laptop has passed AUTH, up to 4 connections may be in the handshake at once
   (a fifth closes the oldest one that is not showing a prompt); the first to pass AUTH takes the slot and
   the others are closed. Once a laptop has passed AUTH, any further connection is closed.
@@ -33,7 +33,8 @@ Every message, in both directions:
 | 4      | 4    | length  | payload length in bytes, big-endian u32 |
 | 8      | n    | payload |                                         |
 
-A receiver that sees a bad magic or a length over 16 MiB closes the connection and reconnects. Before the
+A receiver that sees a bad magic or a length over 16 MiB (16 MiB + 16 once sealed, see "Encryption") closes
+the connection and reconnects. Before the
 handshake is done (AUTH_OK and FORMAT received, or AUTH passed on the phone) the limit is 4 KiB on both sides.
 Unknown `type` values are skipped (read and discard `length` bytes), so new message types
 do not break older peers.
@@ -154,7 +155,8 @@ Ids are 16 random bytes (32 hex digits); nonces 32 random bytes. SHA-256, HMAC-S
    such REFUSED on a connection the phone keeps it open, so the laptop can pair on it; a second failed
    AUTH, or one after pairing, closes it.
    Otherwise AUTH_OK `{mac}` with label `"iceperch-auth-phone"` instead (same fields), then FORMAT, then the
-   connection carries on as in proto 1 (KEYFRAME_REQ, CLIENT, PAUSE/RESUME, FRAMEs).
+   connection carries on as in proto 1 (KEYFRAME_REQ, CLIENT, PAUSE/RESUME, FRAMEs), every message from
+   FORMAT on sealed both ways (see "Encryption").
 5. Laptop: a wrong AUTH_OK `mac` means the peer is not the paired phone: close, use nothing from it.
 
 Before AUTH_OK the phone sends only HELLO, PING, PONG, PAIR_KEY, PAIR_OK and REFUSED, and skips everything
@@ -230,6 +232,27 @@ connection where it has a key.
 - A proto 2 laptop that gets HELLO `proto: 1` (a v1.0 phone) closes and shows "the Iceperch app on the iPhone
   is too old: update it from the App Store" in `iceperch status`, retrying every 5 s.
 - Any other `proto` in HELLO → "update Iceperch on this computer", likewise.
+
+### Encryption
+
+Everything after AUTH is encrypted and authenticated, both ways, on every transport: the cable's loopback is
+shared by every app on the phone, and Wi-Fi by everything on the network.
+
+- Keys, one per direction and per connection (same notation and values as AUTH):
+  `k_phone = HKDF(ikm = key, salt = np ‖ nl, info = "iceperch-traffic-phone" ‖ enc(phone_id) ‖ enc(laptop_id), 32)`
+  for phone → laptop, and `k_laptop` the same with `"iceperch-traffic-laptop"` for laptop → phone.
+- Each message is sealed with ChaCha20-Poly1305 (RFC 8439). Nonce: 4 zero bytes ‖ u64 BE count of messages
+  sealed so far in that direction (0, 1, 2, ...). The header stays readable, with `length` = payload
+  length + 16; the payload becomes ciphertext ‖ 16-byte tag; the 8-byte header (with that length) is the
+  associated data, so type and flags cannot be changed either.
+- Where it starts. The phone sends AUTH_OK in the clear and seals everything it sends after it (FORMAT is
+  counter 0). It opens everything it receives after AUTH. The laptop sends nothing between AUTH and AUTH_OK
+  (no PING or PONG; the 3 s deadline is far shorter than either side's silence timeout), checks AUTH_OK,
+  then seals everything it sends and opens everything it receives.
+- A message that fails to open (changed, dropped, replayed, reordered, or sealed with the other direction's
+  key) closes the connection. Unknown types are opened before they are skipped, so the counters stay in step.
+- Test vectors: `linux/tests/test_pairing.py` VECTORS (`traffic_phone`, `traffic_laptop`, and `sealed_0`/
+  `sealed_1`: a PING with u64 1 and a PONG with u64 2 sealed phone → laptop), the same in `PairingTests.swift`.
 
 ## Stream rules
 

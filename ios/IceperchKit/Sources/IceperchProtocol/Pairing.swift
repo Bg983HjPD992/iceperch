@@ -65,6 +65,19 @@ public enum PairingCrypto {
         return Data(HMAC<SHA256>.authenticationCode(for: message, using: SymmetricKey(data: key)))
     }
 
+    /// The (phone → laptop, laptop → phone) keys for one connection (PROTOCOL.md "Encryption"): from the
+    /// pairing key and this connection's AUTH nonces, so every connection has its own.
+    public static func trafficKeys(key: Data, phoneID: String, laptopID: String, phoneNonce: Data,
+                                   laptopNonce: Data) -> TrafficKeys {
+        let ids = enc(phoneID) + enc(laptopID)
+        func derive(_ label: String) -> Data {
+            HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: key), salt: phoneNonce + laptopNonce,
+                                   info: Data(label.utf8) + ids, outputByteCount: 32)
+                .withUnsafeBytes { Data($0) }
+        }
+        return TrafficKeys(toLaptop: derive("iceperch-traffic-phone"), fromLaptop: derive("iceperch-traffic-laptop"))
+    }
+
     /// X25519. Throws for a public value that gives an all-zero secret (a low-order point).
     public static func sharedSecret(_ privateKey: Curve25519.KeyAgreement.PrivateKey, _ peerPublic: Data) throws -> Data {
         let peer = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: peerPublic)
@@ -158,8 +171,9 @@ public final class PhoneHandshake {
         /// Show "Pair with <name>? Code <code>" and wait for the user (`answer`). `replaces`: this laptop
         /// id is already paired here; pairing again replaces its key (say so: the id is not secret).
         case prompt(name: String, code: String, replaces: Bool)
-        /// The laptop proved it holds the key: send FORMAT and start serving video.
-        case authenticated(laptopID: String)
+        /// The laptop proved it holds the key: from now on seal what is sent and open what arrives with
+        /// `keys` (after the AUTH_OK just sent), then send FORMAT and start serving video.
+        case authenticated(laptopID: String, keys: TrafficKeys)
     }
 
     public enum Refusal: String {
@@ -282,7 +296,9 @@ public final class PhoneHandshake {
         authenticatedLaptop = laptopID
         let reply = PairingCrypto.authMac(key: key, role: "phone", phoneID: phoneID, laptopID: laptopID,
                                           phoneNonce: nonce, laptopNonce: laptopNonce)
-        return [.send(Encode.object(.authOK, ["mac": reply.hex])), .authenticated(laptopID: laptopID)]
+        let keys = PairingCrypto.trafficKeys(key: key, phoneID: phoneID, laptopID: laptopID, phoneNonce: nonce,
+                                             laptopNonce: laptopNonce)
+        return [.send(Encode.object(.authOK, ["mac": reply.hex])), .authenticated(laptopID: laptopID, keys: keys)]
     }
 
     /// The first failed AUTH on a connection is answered with REFUSED and the connection stays open, so the

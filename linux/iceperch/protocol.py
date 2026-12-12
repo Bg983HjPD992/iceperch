@@ -9,12 +9,13 @@ import json
 import struct
 import time
 from enum import IntEnum
-from typing import Iterator, NamedTuple
+from typing import Callable, Iterator, NamedTuple
 
 MAGIC = b"PC"
 HEADER = struct.Struct(">2sBBI")
 HEADER_SIZE = HEADER.size  # 8
 MAX_PAYLOAD = 16 * 1024 * 1024
+SEAL_OVERHEAD = 16  # the AEAD tag on every message after the handshake (PROTOCOL.md "Encryption")
 # Before AUTH only small JSON messages are expected (PAIR_REQ, the largest, is well under 1 KiB): anything
 # bigger ends the connection, so an unauthenticated peer cannot make either side buffer 16 MiB.
 MAX_PAYLOAD_BEFORE_AUTH = 4096
@@ -118,6 +119,9 @@ class MessageReader:
     def __init__(self, max_payload: int = MAX_PAYLOAD) -> None:
         self._buf = bytearray()
         self.max_payload = max_payload
+        # Once the handshake is done (PROTOCOL.md "Encryption"): opener(type, flags, sealed payload) returns
+        # the plain payload or raises ProtocolError. Set between two messages; it applies from the next one.
+        self.opener: Callable[[int, int, bytes], bytes] | None = None
 
     def feed(self, data: bytes) -> None:
         self._buf += data
@@ -130,13 +134,15 @@ class MessageReader:
                 magic, msg_type, flags, length = HEADER.unpack_from(buf, pos)
                 if magic != MAGIC:
                     raise ProtocolError(f"bad magic {bytes(magic)!r}")
-                if length > self.max_payload:
+                if length > self.max_payload + (SEAL_OVERHEAD if self.opener else 0):
                     raise ProtocolError(f"length {length} over limit")
                 end = pos + HEADER_SIZE + length
                 if len(buf) < end:
                     break
                 payload = bytes(buf[pos + HEADER_SIZE:end])
                 pos = end
+                if self.opener is not None:
+                    payload = self.opener(msg_type, flags, payload)
                 yield Message(msg_type, flags, payload)
         finally:
             del buf[:pos]

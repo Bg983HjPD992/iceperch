@@ -237,6 +237,8 @@ class Receiver(threading.Thread):
         if sock.family in (socket.AF_INET, socket.AF_INET6):  # usbmux tunnels are Unix sockets
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         reader = P.MessageReader()
+        # From AUTH_OK on, the channel seals what we send and the reader opens what arrives.
+        sock = PA.Channel(sock)
 
         # PROTOCOL.md proto 2: the phone says nothing about itself and sends no video until this laptop has
         # proved it holds the key from pairing (and pairs first if it has none for this phone).

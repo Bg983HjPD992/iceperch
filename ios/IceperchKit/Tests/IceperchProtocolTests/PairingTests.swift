@@ -24,6 +24,10 @@ enum Vectors {
     static let pairOKMac = "7f8d980037d1f5bd2e8f0871fff78c17d0477950acb33792ed4346cc992b790c"
     static let authLaptop = "2d20610ad8f8b9b505a080d11df9f43b811bb78f71c18f498ef9d139240192ef"
     static let authPhone = "998775febd17316251e3dda34b35dce59124cf9810acb165c7bf82b034482b1e"
+    static let trafficPhone = "e083a964b8260feddf0f3bc69085f897d17d10d20a9791949b8aa94c4e3d939b"
+    static let trafficLaptop = "b9b36377f4993e79eaf3fb3f74e716822f584f56f4bf11b69d13e2a0a5f99a42"
+    static let sealed0 = "50432000000000184024f24f4f3e4a747a44193fe64ad655c5663a1553636c39"
+    static let sealed1 = "5043210000000018bca5ceda83b2a0f7917e9392d3717c1a39a1dce8ce64fb6a"
 
     static func bytes(_ hex: String) -> Data { Data(hex: hex, count: hex.count / 2)! }
 }
@@ -55,6 +59,62 @@ enum Vectors {
                                              laptopID: Vectors.laptopID, phoneNonce: Vectors.phoneNonce,
                                              laptopNonce: Vectors.authNonce)
         #expect(phoneMac.hex == Vectors.authPhone)
+        let traffic = PairingCrypto.trafficKeys(key: key, phoneID: Vectors.phoneID, laptopID: Vectors.laptopID,
+                                                phoneNonce: Vectors.phoneNonce, laptopNonce: Vectors.authNonce)
+        #expect(traffic.toLaptop.hex == Vectors.trafficPhone)
+        #expect(traffic.fromLaptop.hex == Vectors.trafficLaptop)
+    }
+
+    @Test func sealsLikeThePythonSide() throws {
+        var sealer = TrafficSealer(key: Vectors.bytes(Vectors.trafficPhone))
+        var two = Data(); two.appendBigEndian(UInt64(2))
+        #expect(try sealer.seal(Encode.ping(1)).hex == Vectors.sealed0)
+        #expect(try sealer.seal(Encode.pong(echo: two)).hex == Vectors.sealed1)
+    }
+
+    func sealedMessages(_ hex: String...) throws -> [Message] {
+        var reader = MessageReader()
+        reader.feed(Vectors.bytes(hex.joined()))
+        var out: [Message] = []
+        while let m = try reader.next() { out.append(m) }
+        return out
+    }
+
+    @Test func opensInOrderAndRefusesChangedDroppedOrReplayed() throws {
+        let key = Vectors.bytes(Vectors.trafficPhone)
+        var opener = TrafficOpener(key: key)
+        let both = try sealedMessages(Vectors.sealed0, Vectors.sealed1)
+        let first = try opener.open(both[0])
+        #expect(first.knownType == .ping && first.payload.hex == "0000000000000001")
+        #expect(try opener.open(both[1]).payload.hex == "0000000000000002")
+        // Replayed.
+        #expect(throws: TrafficError.integrity) { _ = try opener.open(both[1]) }
+        // Dropped: the second one alone.
+        var fresh = TrafficOpener(key: key)
+        #expect(throws: TrafficError.integrity) { _ = try fresh.open(both[1]) }
+        // Changed: one payload bit, the flags, or the type.
+        for change in [{ (m: inout Message) in m.payload[m.payload.startIndex] ^= 1 },
+                       { (m: inout Message) in m.flags ^= 1 },
+                       { (m: inout Message) in m.type = MessageType.pong.rawValue }] {
+            var m = both[0]
+            change(&m)
+            var o = TrafficOpener(key: key)
+            #expect(throws: TrafficError.integrity) { _ = try o.open(m) }
+        }
+        // The other direction's key.
+        var wrongWay = TrafficOpener(key: Vectors.bytes(Vectors.trafficLaptop))
+        #expect(throws: TrafficError.integrity) { _ = try wrongWay.open(both[0]) }
+        // Too short to hold a tag.
+        var short = TrafficOpener(key: key)
+        #expect(throws: TrafficError.integrity) { _ = try short.open(Message(type: 0x20, payload: Data(count: 3))) }
+    }
+
+    @Test func sealerRefusesPartialMessages() {
+        var sealer = TrafficSealer(key: Data(count: 32))
+        let ping = Encode.ping(1)
+        #expect(throws: TrafficError.notAMessage) { _ = try sealer.seal(ping.prefix(5)) }
+        #expect(throws: TrafficError.notAMessage) { _ = try sealer.seal(ping + ping) }
+        #expect(sealer.counter == 0)
     }
 
     @Test func lowOrderPointIsRefused() {
@@ -137,7 +197,9 @@ enum Vectors {
         let stored = handshake(keys: [Vectors.laptopID: laptop!.key])
         let actions = try stored.handle(auth, pairWait: { 0 })
         #expect(sent(actions.first).1["mac"] as? String == Vectors.authPhone)
-        #expect(actions.last == .authenticated(laptopID: Vectors.laptopID))
+        #expect(actions.last == .authenticated(laptopID: Vectors.laptopID,
+                                              keys: TrafficKeys(toLaptop: Vectors.bytes(Vectors.trafficPhone),
+                                                                fromLaptop: Vectors.bytes(Vectors.trafficLaptop))))
         #expect(stored.authenticatedLaptop == Vectors.laptopID)
     }
 

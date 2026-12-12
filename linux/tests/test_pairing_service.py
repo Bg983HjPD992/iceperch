@@ -5,6 +5,8 @@
 - Cancel on the phone: no video, `iceperch status` says so, the laptop doesn't ask again at once.
 - A proto 1 phone: "update the app" in the status, no video.
 - An unpaired peer gets HELLO with nothing about the phone, no video, and is dropped.
+- Everything after AUTH_OK is sealed: a relay sees no FORMAT, CLIENT or video, and a changed byte ends the
+  connection.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ import os
 import socket
 import stat
 import tempfile
+import threading
 import time
 
 from iceperch import notify as NT
@@ -337,6 +340,155 @@ class Hardening(PairingBase):
         self.assertTrue(self.closed_within(sock, 5.0), "a paired peer that never sent AUTH kept the slot")
         self.assertLess(time.monotonic() - t0, 4.0)
         self.assertIn("lingerer", p.log_text())
+
+
+
+class Relay:
+    """A go-between that passes bytes on, as a relay between the laptop and the real app would after AUTH.
+    Message headers are in the clear, so it can find messages: it records what the phone sent, and can
+    flip one byte inside the payload of the phone's FRAME number `tamper_frame`."""
+
+    def __init__(self, phone_port: int, tamper_frame: int | None = None) -> None:
+        self.phone_port, self.tamper_frame = phone_port, tamper_frame
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.port = self.listener.getsockname()[1]
+        self.from_phone, self.from_laptop = bytearray(), bytearray()
+        self.frames = 0
+        self.socks: list[socket.socket] = []
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def close(self) -> None:
+        for s in [self.listener, *self.socks]:
+            try:
+                s.close()
+            except OSError:
+                pass
+
+    def _accept(self) -> None:
+        while True:
+            try:
+                laptop, _ = self.listener.accept()
+            except OSError:
+                return
+            try:
+                phone = socket.create_connection(("127.0.0.1", self.phone_port))
+            except OSError:
+                laptop.close()  # no phone yet: the laptop retries, as with no app open
+                continue
+            self.socks += [laptop, phone]
+            threading.Thread(target=self._pump, args=(phone, laptop, True), daemon=True).start()
+            threading.Thread(target=self._pump, args=(laptop, phone, False), daemon=True).start()
+
+    def _pump(self, src: socket.socket, dst: socket.socket, from_phone: bool) -> None:
+        pending = bytearray()
+        try:
+            while data := src.recv(65536):
+                if not from_phone:
+                    self.from_laptop += data
+                    dst.sendall(data)
+                    continue
+                self.from_phone += data
+                pending += data
+                # Pass on whole messages only, so a FRAME's payload can be found.
+                while len(pending) >= P.HEADER_SIZE:
+                    _, msg_type, _, length = P.HEADER.unpack_from(pending)
+                    end = P.HEADER_SIZE + length
+                    if len(pending) < end:
+                        break
+                    msg = bytearray(pending[:end])
+                    del pending[:end]
+                    if msg_type == P.MsgType.FRAME:
+                        self.frames += 1
+                        if self.frames == self.tamper_frame:
+                            msg[P.HEADER_SIZE + length // 2] ^= 0x01
+                    dst.sendall(msg)
+        except OSError:
+            pass
+        finally:
+            for s in (src, dst):
+                try:
+                    s.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+
+class Encryption(PairingBase):
+    def relay(self, **kw) -> Relay:
+        r = Relay(self.port, **kw)
+        self.addCleanup(r.close)
+        return r
+
+    def connect_via(self, relay: Relay) -> None:
+        self.auth = PA.LaptopAuth(PA.KeyStore(self.keys_dir), name="test-laptop")
+        self.auth.allow_pairing()
+        self.receiver = Receiver(f"tcp://127.0.0.1:{relay.port}", self.out, auth=self.auth)
+        self.receiver.start()
+
+    @staticmethod
+    def after_auth(stream: bytes, auth_ok_type: int | None) -> list[P.Message]:
+        """The messages after AUTH_OK (phone → laptop), or after AUTH (laptop → phone), read without keys."""
+        reader = P.MessageReader(P.MAX_PAYLOAD + P.SEAL_OVERHEAD)
+        reader.feed(stream)
+        msgs = list(reader)
+        types = [m.type for m in msgs]
+        return msgs[types.index(auth_ok_type) + 1:]
+
+    def test_a_relay_sees_nothing_after_auth(self):
+        relay = self.relay()
+        self.connect_via(relay)
+        self.settle_placeholder()
+        p = self.phone()
+        self.assertIsNotNone(self.rec.wait_live(4.0, after=p.ready_at), self.dump_phone_logs())
+        self.assertTrue(self.wait_stats(lambda s: s.matrix is not None, 3.0))  # CLIENT sent
+        time.sleep(1.5)  # a PING each way
+        sealed = self.after_auth(bytes(relay.from_phone), P.MsgType.AUTH_OK)
+        types = {m.type for m in sealed}
+        self.assertTrue({P.MsgType.FORMAT, P.MsgType.FRAME, P.MsgType.PING} <= types, types)
+        for m in sealed:
+            self.assertNotIn(b"\x00\x00\x00\x01", m.payload, "an H.264 start code in the clear")
+            self.assertNotIn(b"iPhone", m.payload)
+            self.assertNotIn(b"{", m.payload[:1])
+        sent = self.after_auth(bytes(relay.from_laptop), P.MsgType.AUTH)
+        self.assertIn(P.MsgType.CLIENT, {m.type for m in sent})
+        for m in sent:
+            self.assertNotIn(b"matrix", m.payload)
+            self.assertEqual(len(m.payload) >= P.SEAL_OVERHEAD, True)
+
+    def test_a_changed_byte_ends_the_connection(self):
+        # The pairing itself goes through (all in the clear); then the 20th FRAME arrives changed.
+        relay = self.relay(tamper_frame=20)
+        self.connect_via(relay)
+        self.settle_placeholder()
+        self.phone("--state", self.phone_state)
+        self.assertTrue(self.wait_stats(lambda s: "integrity" in (s.last_error or ""), 6.0),
+                        self.receiver.stats.last_error)
+
+    def test_sealing_on_its_own(self):
+        k = bytes(range(32))
+        sealer, opener = PA.Sealer(k), PA.Opener(k)
+        msgs = [P.pack_json(P.MsgType.FORMAT, {"a": 1}), P.pack_ping(), P.pack(P.MsgType.KEYFRAME_REQ)]
+        reader = P.MessageReader()
+        reader.opener = opener
+        reader.feed(sealer.seal(b"".join(msgs)))  # several messages at once
+        self.assertEqual([P.pack(m.type, m.payload, m.flags) for m in reader], msgs)
+        for change in ("payload", "flags", "replay", "drop"):
+            sealer, opener = PA.Sealer(k), PA.Opener(k)
+            a, b = bytearray(sealer.seal(msgs[0])), sealer.seal(msgs[1])
+            if change == "payload":
+                a[-1] ^= 1
+                wire = bytes(a)
+            elif change == "flags":
+                a[3] ^= 1
+                wire = bytes(a)
+            elif change == "replay":
+                wire = bytes(a) + bytes(a)
+            else:
+                wire = b
+            reader = P.MessageReader()
+            reader.opener = opener
+            reader.feed(wire)
+            with self.assertRaises(P.ProtocolError, msg=change):
+                list(reader)
 
 
 if __name__ == "__main__":

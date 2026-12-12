@@ -91,6 +91,7 @@ class Client:
         self.prompt_timer: threading.Timer | None = None
         self.answered = False  # the prompt was answered (Pair/Cancel/timeout)
         self.failed_auth = False
+        self.sealer: PA.Sealer | None = None  # sender thread only; set once AUTH_OK has been sent
         self.msg_reader: P.MessageReader | None = None
 
     @property
@@ -149,7 +150,10 @@ class Client:
             if self.phone.args.bad_auth:
                 mac = bytes(32)
             log.info("AUTH from laptop %s: ok", laptop_id[:8])
-            self.send_control(P.pack_json(P.MsgType.AUTH_OK, {"mac": mac.hex()}))
+            # PROTOCOL.md "Encryption": everything after AUTH_OK is sealed, both ways.
+            to_laptop, from_laptop = PA.traffic_keys(key, **ids)
+            self.msg_reader.opener = PA.Opener(from_laptop, "the laptop")
+            self.send_control(P.pack_json(P.MsgType.AUTH_OK, {"mac": mac.hex()}), then_seal=to_laptop)
             self.send_control(P.pack_json(P.MsgType.FORMAT, self.phone.format_info()))
             self.authed = True
             self.msg_reader.max_payload = P.MAX_PAYLOAD
@@ -189,16 +193,17 @@ class Client:
             self.refuse("declined" if answer == "decline" else "timeout")
 
     # -- queueing ---------------------------------------------------------
-    def send_control(self, data: bytes) -> None:
+    def send_control(self, data: bytes, then_seal: bytes | None = None) -> None:
+        """then_seal: AUTH_OK. Everything the sender sends after this message is sealed with that key."""
         with self.cond:
-            self.queue.append((data, False))
+            self.queue.append((data, False, then_seal))
             self.cond.notify()
 
     def send_frame(self, data: bytes, keyframe: bool) -> None:
         with self.cond:
             if self.closed or self.paused or not self.authed:
                 return
-            frames_queued = sum(1 for _, droppable in self.queue if droppable)
+            frames_queued = sum(1 for q in self.queue if q[1])  # (data, droppable, then_seal)
             # PROTOCOL.md: send queue above ~0.5 s of video -> drop non-IDR until drained, then send an IDR.
             if frames_queued > self.phone.fps // 2 and not self.dropping:
                 self.dropping = True
@@ -212,7 +217,7 @@ class Client:
                     self.frames_dropped += 1
                     return
                 self.dropping = False
-            self.queue.append((data, True))
+            self.queue.append((data, True, None))
             self.cond.notify()
 
     def close(self, why: str) -> None:
@@ -235,6 +240,9 @@ class Client:
             pass
         self.sock.close()
         self.phone.client_gone(self)
+
+    def _sealed(self, data: bytes) -> bytes:
+        return self.sealer.seal(data) if self.sealer else data
 
     # -- threads ----------------------------------------------------------
     def _sender(self) -> None:
@@ -261,12 +269,14 @@ class Client:
             now = time.monotonic()
             try:
                 if now - last_ping >= 1.0:
-                    self.sock.sendall(P.pack_ping())
+                    self.sock.sendall(self._sealed(P.pack_ping()))
                     last_ping = now
                 if item is not None:
-                    self.sock.sendall(item[0])
+                    self.sock.sendall(self._sealed(item[0]))
                     if item[1]:
                         self.frames_sent += 1
+                    if item[2] is not None:  # AUTH_OK is out: from now on everything is sealed
+                        self.sealer = PA.Sealer(item[2])
             except OSError as e:
                 self.close(f"send failed: {e}")
                 return

@@ -308,6 +308,81 @@ class PhonePairing:
 
 # -- the laptop's whole handshake -------------------------------------------------
 
+def traffic_keys(key: bytes, *, phone_id: str, laptop_id: str, phone_nonce: bytes,
+                 laptop_nonce: bytes) -> tuple[bytes, bytes]:
+    """(phone → laptop, laptop → phone) keys for one connection (PROTOCOL.md "Encryption"): from the pairing
+    key and this connection's AUTH nonces, so every connection has its own."""
+    ids = enc(phone_id.encode()) + enc(laptop_id.encode())
+    salt = phone_nonce + laptop_nonce
+    return (hkdf_sha256(key, salt, b"iceperch-traffic-phone" + ids, KEY_LEN),
+            hkdf_sha256(key, salt, b"iceperch-traffic-laptop" + ids, KEY_LEN))
+
+
+def _nonce(counter: int) -> bytes:
+    return b"\0\0\0\0" + struct.pack(">Q", counter)
+
+
+class Sealer:
+    """Seals whole messages in send order: ChaCha20-Poly1305, nonce = message counter, the header (with the
+    sealed length) as associated data."""
+
+    def __init__(self, key: bytes) -> None:
+        from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+        self._aead = ChaCha20Poly1305(key)
+        self.counter = 0
+
+    def seal(self, data: bytes) -> bytes:
+        out, pos = [], 0
+        while pos < len(data):  # one or more whole messages
+            magic, msg_type, flags, length = P.HEADER.unpack_from(data, pos)
+            body = data[pos + P.HEADER_SIZE:pos + P.HEADER_SIZE + length]
+            if len(body) != length:
+                raise ValueError("seal: not a whole message")
+            header = P.HEADER.pack(magic, msg_type, flags, length + P.SEAL_OVERHEAD)
+            out += [header, self._aead.encrypt(_nonce(self.counter), body, header)]
+            self.counter += 1
+            pos += P.HEADER_SIZE + length
+        return b"".join(out)
+
+
+class Opener:
+    """MessageReader.opener: the receiving half of Sealer. Any failure (a changed, dropped, replayed or
+    reordered message) raises ProtocolError, and the connection is closed."""
+
+    def __init__(self, key: bytes, peer: str = "the phone") -> None:
+        from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+        self._aead = ChaCha20Poly1305(key)
+        self.counter = 0
+        self.peer = peer
+
+    def __call__(self, msg_type: int, flags: int, payload: bytes) -> bytes:
+        from cryptography.exceptions import InvalidTag
+        header = P.HEADER.pack(P.MAGIC, msg_type, flags, len(payload))
+        try:
+            plain = self._aead.decrypt(_nonce(self.counter), payload, header)
+        except InvalidTag:
+            raise P.ProtocolError(f"a message from {self.peer} failed its integrity check") from None
+        self.counter += 1
+        return plain
+
+
+class Channel:
+    """The socket to the phone, sealing what is sent once the handshake is done. Everything else is the
+    socket's. Sends are serialised, so message counters follow the order on the wire."""
+
+    def __init__(self, sock: socket.socket) -> None:
+        self.sock = sock
+        self.sealer: Sealer | None = None
+        self._lock = threading.Lock()
+
+    def sendall(self, data: bytes) -> None:
+        with self._lock:
+            self.sock.sendall(self.sealer.seal(data) if self.sealer else data)
+
+    def __getattr__(self, name):
+        return getattr(self.sock, name)
+
+
 class MessageIO:
     """Blocking reads of whole messages with a deadline, answering the phone's PINGs and sending our own
     every second, so neither side's silence timeout fires while the user reads a pairing prompt."""
@@ -315,6 +390,9 @@ class MessageIO:
     def __init__(self, sock: socket.socket, reader: P.MessageReader, stopping=None) -> None:
         self.sock, self.reader, self.stopping = sock, reader, stopping
         self.next_ping = time.monotonic() + 1.0
+        # Between AUTH and AUTH_OK the laptop sends nothing, not even PING or PONG: the phone reads
+        # everything after AUTH as sealed (PROTOCOL.md "Encryption").
+        self.quiet = False
 
     def send_json(self, msg_type: int, obj: dict) -> None:
         self.sock.sendall(P.pack_json(msg_type, obj))
@@ -324,7 +402,8 @@ class MessageIO:
         while True:
             for msg in self.reader:
                 if msg.type == P.MsgType.PING:
-                    self.sock.sendall(P.pack(P.MsgType.PONG, msg.payload))
+                    if not self.quiet:
+                        self.sock.sendall(P.pack(P.MsgType.PONG, msg.payload))
                 elif msg.type in wanted or msg.type == P.MsgType.REFUSED:
                     return msg
                 elif msg.type in (P.MsgType.FRAME, P.MsgType.HELLO, P.MsgType.FORMAT, P.MsgType.PAIR_KEY,
@@ -337,7 +416,7 @@ class MessageIO:
             if now >= deadline:
                 names = "/".join(P.MsgType(t).name for t in wanted)
                 raise TimeoutError(f"no {names} from the phone")
-            if now >= self.next_ping:
+            if now >= self.next_ping and not self.quiet:
                 self.sock.sendall(P.pack_ping())
                 self.next_ping = now + 1.0
             self.sock.settimeout(max(0.01, min(deadline, self.next_ping) - now))
@@ -392,8 +471,10 @@ class LaptopAuth:
 
     def handshake(self, sock: socket.socket, reader: P.MessageReader, *, stopping=None,
                   on_code: Callable[[str | None], None] = lambda code: None) -> tuple[str, dict]:
-        """Returns (phone id, the phone's FORMAT: what HELLO carried in proto 1)."""
-        io = MessageIO(sock, reader, stopping)
+        """Returns (phone id, the phone's FORMAT: what HELLO carried in proto 1). Pass a Channel to keep
+        talking to the phone afterwards: from AUTH_OK on, it seals what is sent and `reader` opens what
+        arrives (PROTOCOL.md "Encryption")."""
+        io = MessageIO(sock if isinstance(sock, Channel) else Channel(sock), reader, stopping)
         reader.max_payload = P.MAX_PAYLOAD_BEFORE_AUTH  # small messages only until the phone proved itself
         hello = P.parse_json(io.expect((P.MsgType.HELLO,), HANDSHAKE_STEP_S).payload)
         proto = hello.get("proto")
@@ -427,12 +508,21 @@ class LaptopAuth:
             "proto": P.PROTO_VERSION, "id": laptop_id, "nonce": nonce.hex(),
             "mac": auth_mac(key, "laptop", phone_id=phone_id, laptop_id=laptop_id, phone_nonce=phone_nonce,
                             laptop_nonce=nonce).hex()})
-        ok = _json(io.expect((P.MsgType.AUTH_OK,), HANDSHAKE_STEP_S))
+        io.quiet = True
+        try:
+            ok = _json(io.expect((P.MsgType.AUTH_OK,), HANDSHAKE_STEP_S))
+        finally:
+            io.quiet = False  # after REFUSED, pairing goes on in the clear on the same connection
         mac = from_hex(ok.get("mac"), 32, "mac")
         want = auth_mac(key, "phone", phone_id=phone_id, laptop_id=laptop_id, phone_nonce=phone_nonce,
                         laptop_nonce=nonce)
         if not macs_equal(mac, want):
             raise PairingError("the phone could not prove it holds this computer's key: not using it")
+        # From here on everything is sealed, both ways.
+        from_phone, to_phone = traffic_keys(key, phone_id=phone_id, laptop_id=laptop_id,
+                                            phone_nonce=phone_nonce, laptop_nonce=nonce)
+        io.sock.sealer = Sealer(to_phone)
+        io.reader.opener = Opener(from_phone)
         fmt = P.parse_json(io.expect((P.MsgType.FORMAT,), HANDSHAKE_STEP_S).payload)
         io.reader.max_payload = P.MAX_PAYLOAD
         if isinstance(fmt.get("device"), str):

@@ -1,7 +1,7 @@
 # Pairing and the authenticated connection: design for review
 
-Status: built 2026-12-11 for the 1.1 beta (V2-PLAN.md M4). To be reviewed before 1.1 goes out, and again
-with Wi-Fi's encryption (M6). The wire format is in PROTOCOL.md "Pairing and authentication"; this file
+Status: built 2026-12-11 for the 1.1 beta (V2-PLAN.md M4). Reviewed once (see "Review log"); everything it found
+is fixed, encryption after AUTH included. The wire format is in PROTOCOL.md "Pairing and authentication"; this file
 says why it looks like that, what it protects against and what it does not.
 
 ## The problem
@@ -24,9 +24,12 @@ can also reach the phone's port.
    the user's meeting).
 4. Nothing new for the user to do beyond one tap per laptop. No passwords, no accounts, no settings.
 
-Not goals for USB: confidentiality of the stream after authentication. The bytes travel over the cable
-and into one app's socket; other apps on the phone cannot read another app's loopback connection without
-breaking out of their sandbox, which this design does not try to survive. (Wi-Fi, in 2.0, adds encryption.)
+5. Nothing on the way (another app relaying the connection, a tap on the cable, later the Wi-Fi network)
+   can read or change the stream: everything after AUTH is encrypted and authenticated with keys from
+   the pairing (PROTOCOL.md "Encryption"), on every transport.
+
+Not a goal: surviving an app that breaks out of its sandbox on the phone, or code running as the user on
+the laptop.
 
 ## Design
 
@@ -123,18 +126,17 @@ a proto 1 phone with "update the app" in `iceperch status`.
 
 | Attacker | Can | Cannot |
 |---|---|---|
-| Another app on the phone, Iceperch open | Connect to 7341 and receive HELLO (`proto, app`, a random pairing id, a nonce). Send PAIR_REQ and get a prompt on screen (at most one per ~3 s, and fewer once it abandons attempts; each needing a tap). Take places in the handshake (4 at once, 3 s each), and make the phone's pairing wait by abandoning attempts (denial of service; a paired laptop's AUTH is not slowed). | Get FORMAT, video or audio. Pair without the user tapping Pair. Make its prompt show the code the real laptop shows, except by 1-in-10 000 luck. |
+| Another app on the phone, Iceperch open | Connect to 7341 and receive HELLO (`proto, app`, a random pairing id, a nonce). Send PAIR_REQ and get a prompt on screen (at most one per ~3 s, and fewer once it abandons attempts; each needing a tap). Take places in the handshake (4 at once, 3 s each), and make the phone's pairing wait by abandoning attempts (denial of service; a paired laptop's AUTH is not slowed). | Get FORMAT, video or audio. Pair without the user tapping Pair. Make its prompt show the code the real laptop shows, except by 1-in-a-million luck. |
 | Another app on the phone, Iceperch closed, listening on 7341 ("fake phone") | Take the laptop's connection and receive its AUTH (useless: it binds the attacker's own nonce) or PAIR_REQ. Show its own fake prompt, if it is the foreground app. | Pass the laptop's check of AUTH_OK without the key, so the laptop takes no video from it. Relay a pairing between the laptop and the real app without the codes differing. |
 | Another local user on the laptop | Reach the phone through usbmuxd. | Read the owner's key (0600). Pair without a tap on the phone. |
 | Someone who reads the owner's `pairing.json` | Authenticate as that laptop, and receive video whenever the phone is plugged into their machine with the app open. | Anything once the user taps Forget on the phone. |
-| A passive observer of USB traffic (physical access to the cable) | See the stream after AUTH (not encrypted on USB). | Learn the key from pairing. |
+| A relay between the laptop and the app (another app on the phone), or an observer of the cable | See that a connection exists, message sizes and timing (headers stay readable). | Read or change anything after AUTH: FORMAT, CLIENT, video. Learn the key from pairing. |
 
 ## Known limits (please check these)
 
-1. **The laptop side pairs without a local tap.** The phone's tap, with the code shown on the laptop, is
-   the only confirmation. Someone at the laptop (logged in, with the phone of their choice) can pair
-   their own phone and put its picture into the user's camera. We consider that out of scope: they
-   could run any program in the user's session anyway.
+1. **The laptop's click is only as strong as the user's session.** The laptop pairs only after a click on
+   Pair in its notification or `iceperch pair` (review finding 4). Someone logged in as the user can do
+   either and pair their own phone, but they could run any program in the user's session anyway.
 2. **A hostile foreground app with a fake prompt.** If the user opens a hostile app that listens on 7341
    while Iceperch is closed, it can pair with the laptop by showing its own matching code. The laptop then
    takes video from that app. The user has to start pairing in the wrong app, and the laptop's
@@ -144,7 +146,8 @@ a proto 1 phone with "update the app" in `iceperch status`.
    prompt per ~3 s), or abandoning attempts so the phone makes the next pairing wait (up to 5 minutes; a
    paired laptop is not affected, AUTH has no such limit). The user can see the prompts, but cannot stop
    them except by deleting the app.
-4. **No encryption on USB.** Deliberate (see "Not goals"). Wi-Fi in M6 adds it, keyed from this pairing.
+4. **Sizes and timing are visible.** Headers are not encrypted, so a relay sees message types and sizes
+   (when a keyframe goes, roughly how much motion). Content is not visible.
 5. **Pairing ids are stable per install.** An app on the phone can read the phone's pairing id from HELLO.
    It is random and used by nothing else, but it is a stable identifier while Iceperch stays installed.
 6. **6-digit code, limited attempts.** 1 in a million per attempt, and about 7 attempts while a laptop
@@ -184,7 +187,7 @@ unseen and unlimited. Fixed: the attempt limit and 6 digits ("Pairing" and "Rate
 
 | # | Finding | Status |
 |---|---|---|
-| 1 | High. A relay between the laptop and the real app (see "Pairing") passes AUTH through and then reads and injects the stream in clear: "no encryption on USB" contradicts goals 1 and 3. | Step 3: encrypt everything after AUTH, on every transport. |
+| 1 | High. A relay between the laptop and the real app (see "Pairing") passes AUTH through and then reads and injects the stream in clear: "no encryption on USB" contradicts goals 1 and 3. | Fixed: everything after AUTH is sealed with ChaCha20-Poly1305, a key per direction and per connection from HKDF over the pairing key and both nonces (PROTOCOL.md "Encryption"); any failure closes the connection. |
 | 2 | High. An id of 32 "characters" made of digits with combining marks passed the check (Swift counted Characters), and `enc` then trapped on its 64 KiB precondition: any peer could crash the app, which also reset the attempt limit. | Fixed: ids and hex checked on UTF-8 bytes (lowercase only, exact length); the limit is saved. |
 | 3 | Medium. One slot: a peer reconnecting at once kept the laptop out indefinitely; a prompting peer held it 180 s; unauthenticated signals made "Update…" messages stick. | Fixed: 4 places in the handshake, first AUTH wins; messages expire after 15 s. |
 | 4 | Medium. No limit on the laptop: a fake phone could make it pair over and over, each with a new code. | Fixed: the laptop pairs only after the user clicks Pair in its notification (or runs `iceperch pair`), within 5 minutes and until the phone's answer, with the same attempt limit. Notifications switched off: `iceperch status` and the phone ("Confirm on the computer") point to `iceperch pair`. |

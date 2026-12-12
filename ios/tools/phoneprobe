@@ -382,7 +382,7 @@ def probe(args) -> int:
     if args.abort_limit:
         return check_abort_limit(args)
     problems: list[str] = []
-    sock = connect(args)
+    sock = PA.Channel(connect(args))  # seals what we send after AUTH_OK; `reader` opens what arrives
     reader = P.MessageReader()
     try:
         fmt = authenticate(args, sock, reader)
@@ -405,7 +405,9 @@ def probe(args) -> int:
     first = False  # the handshake read HELLO
     # The FORMAT right after AUTH_OK is what HELLO carried in proto 1: check it the same way.
     hello: dict | None = fmt
-    print(f"  0.00s FORMAT (after AUTH_OK) {json.dumps(fmt)}")
+    print(f"  0.00s FORMAT (after AUTH_OK, sealed) {json.dumps(fmt)}")
+    if sock.sealer is None or reader.opener is None:
+        problems.append("the connection is not encrypted after AUTH")
     for key in ("proto", "app", "device", "camera", "orientation", "width", "height", "fps", "codec", "bitrate"):
         if key not in fmt:
             problems.append(f"FORMAT after AUTH lacks '{key}'")

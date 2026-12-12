@@ -304,8 +304,7 @@ finding: loopback on the phone is shared by every app, so "it came through the c
   `~/.config/iceperch/` (0600).
 - **Every connection proves it holds the key**, on USB as well as Wi-Fi: challenge and response with HMAC
   over both sides' nonces, before HELLO. The phone sends no video, audio or device details to a peer that
-  has not passed. USB traffic stays unencrypted after that (it never leaves the cable); the proof is what
-  matters there.
+  has not passed. (Changed by the review: everything after that proof is encrypted on USB too; see below.)
 - **Unpaired peers** get one thing only: the right to send `PAIR_REQ`. Rate-limit it (one prompt at a time,
   a few seconds between prompts) so a hostile app cannot spam the screen.
 - The phone shows "Paired with <hostname>" in the menu, with Forget there (see "The phone screen").
@@ -329,7 +328,8 @@ Checked with phoneprobe on the phone, fakephone on Linux and the real phone with
 step 1, hardening and 6-digit codes, done; step 2, the laptop pairs only after its user clicks Pair in the
 notification (or runs `iceperch pair`), and the phone keeps the connection after a first failed AUTH so
 pairing runs on it, done (tests; phone and Firefox checks pending); step 3, encryption after AUTH on every
-transport, next.
+transport (PROTOCOL.md "Encryption": ChaCha20-Poly1305, a key per direction and connection from HKDF), built
+2026-12-12 (tests, shared vectors; phone checks pending). This settles M6's "Encryption" item below early.
 
 ### M5 — Phone microphone (free)
 
@@ -375,10 +375,10 @@ record in PROTOCOL.md:
 - **Discovery:** the phone advertises `_iceperch._tcp` with Bonjour; the laptop browses with Avahi
   (`python-zeroconf` or `avahi-browse`). `NSLocalNetworkUsageDescription` and `NSBonjourServices` in the
   app. iOS shows its local-network prompt once.
-- **Encryption:** after M4's proof, every message on Wi-Fi (video, audio and control) is sealed with
+- **Encryption:** done in M4 step 3 for every transport (PROTOCOL.md "Encryption"). As planned: after M4's proof, every message (video, audio and control) is sealed with
   ChaCha20-Poly1305 using a per-session key derived with HKDF from the pairing key and both sides' nonces.
   CryptoKit on the phone, `cryptography` on Linux (native code on both sides; the cost is well under 1% of
-  a core at these bitrates). USB stays unencrypted. Have this part reviewed before shipping.
+  a core at these bitrates). USB is encrypted too (the review's relay finding). Have this part reviewed before shipping.
 - **Adaptive bitrate (the hardest part):** the phone changes `AverageBitRate` on the fly between 4 and
   15 Mbps from send-queue depth and the PING round trip: drop fast (halve), climb slowly (+1 Mbps every few
   seconds of a clear queue). Step 6's frame dropping remains the backstop. Tune on real networks.
