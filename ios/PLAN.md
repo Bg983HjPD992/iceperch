@@ -75,7 +75,7 @@ which bytes go out and in what order (HELLO first, FORMAT before the IDR that fo
   with method `app-store-connect`, destination `upload`, `-allowProvisioningUpdates` (uses the Xcode account).
   `ITSAppUsesNonExemptEncryption = NO` (plain TCP over usbmuxd). Pairing (M4) uses CryptoKit only for key
   agreement and authentication (X25519, HKDF, HMAC), no encryption of content: still exempt. Revisit with
-  Wi-Fi's encryption (M6). Build 0.1.0 (1) uploaded 2026-12-10; 0.1.0 (2) (phone screen) 2026-12-11. Bump `CURRENT_PROJECT_VERSION` for every upload.
+  Wi-Fi's encryption (M6). Build 0.1.0 (1) uploaded 2026-12-10; 0.1.0 (2) (phone screen) 2026-12-11. Bump `CURRENT_PROJECT_VERSION` right after every upload, so dev builds never share an uploaded build's number (2026-12-11: a dev build numbered 2 made TestFlight think build 2 was installed). The project now says 3: the next upload is 3.
   ExportOptions.plist (kept out of the repo, it names the team): `method` app-store-connect, `destination` upload,
   `teamID` from `ios/.team`, `signingStyle` automatic.
 - `ios/Iceperch/PrivacyInfo.xcprivacy`: no tracking, no collected data types; the one required-reason API is
