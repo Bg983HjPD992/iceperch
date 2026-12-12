@@ -329,7 +329,7 @@ step 1, hardening and 6-digit codes, done; step 2, the laptop pairs only after i
 notification (or runs `iceperch pair`), and the phone keeps the connection after a first failed AUTH so
 pairing runs on it, done (tests; phone and Firefox checks pending); step 3, encryption after AUTH on every
 transport (PROTOCOL.md "Encryption": ChaCha20-Poly1305, a key per direction and connection from HKDF), built
-2026-12-12 (tests, shared vectors; phone checks pending). This settles M6's "Encryption" item below early.
+2026-12-12 (tests, shared vectors; checked on the phone with phoneprobe and the laptop, and in Firefox, 2026-12-12). This settles M6's "Encryption" item below early.
 
 ### M5 — Phone microphone (free)
 

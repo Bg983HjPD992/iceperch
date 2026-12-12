@@ -64,12 +64,25 @@ class PolicyTest(unittest.TestCase):
     def test_connect_disconnect_rate_limited(self):
         p = NT.NotificationPolicy()
         keys = []
-        for t in range(0, 40, 2):  # flapping cable: on/off every second
+        for t in range(0, 40, 2):  # flapping cable: on/off every second, always back before 2 s
             keys += [n.key for n in p.update(t, state="connected", info=INFO)]
             keys += [n.key for n in p.update(t + 1, state="waiting")]
-        self.assertEqual(keys, ["connected", "disconnected"])
+        self.assertEqual(keys, ["connected"])
+        self.assertEqual(self.run_ticks(p, 40, 30, state="waiting"), ["disconnected"])  # gone for good: once, at 2 s
         keys = [n.key for n in p.update(70, state="connected", info=INFO)]
         self.assertEqual(keys, ["connected"])
+        p.update(71, state="waiting")
+        self.assertEqual(self.run_ticks(p, 72, 30, state="waiting"), [])  # rate limited
+
+    def test_forget_on_the_phone_shows_only_the_pairing_question(self):
+        """Forget on the phone ends the connection, and the laptop learns a moment later that the phone wants
+        pairing: no "disconnected" before (or queued behind) the Pair question."""
+        p = NT.NotificationPolicy()
+        self.assertEqual(self.run_ticks(p, 0, 2, state="connected", info=INFO), ["connected"])
+        self.assertEqual(self.run_ticks(p, 2, 1, state="waiting"), [])
+        self.assertEqual(self.run_ticks(p, 3, 10, state="waiting", wants_pairing=True), ["pair-ask"])
+        self.assertEqual(self.run_ticks(p, 13, 3, state="waiting", wants_pairing=True, pair_code="123456"), ["pair"])
+        self.assertEqual(self.run_ticks(p, 16, 2, state="connected", info=INFO), ["pair-done"])
 
     def test_disconnect_only_after_live(self):
         p = NT.NotificationPolicy()

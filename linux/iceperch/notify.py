@@ -30,6 +30,7 @@ from typing import Callable
 log = logging.getLogger("iceperch.notify")
 
 APP_NOT_OPEN_AFTER_S = 5.0
+DISCONNECTED_AFTER_S = 2.0  # the placeholder's delay too
 MIN_INTERVAL_S = {"connected": 60.0, "disconnected": 60.0, "hot": 600.0, "open-app": 0.0, "pair": 0.0,
                   "pair-ask": 0.0, "pair-done": 0.0}
 PAIRING_KEYS = ("pair-ask", "pair", "pair-done")
@@ -77,6 +78,7 @@ class NotificationPolicy:
     _pair_shown: str | None = None  # None, "ask" or "code": what the one pairing notification shows
     _pair_asked: bool = False       # asked once while this phone stays; again after it goes away or connects
     _last_sent: dict[str, float] = field(default_factory=dict)
+    _disconnected_at: float | None = None  # "disconnected" waits DISCONNECTED_AFTER_S (see update)
 
     def update(self, now: float, *, state: str, waiting_reason: str = "", plug=None,
                info: dict | None = None, pair_code: str | None = None, wants_pairing: bool = False) -> list[Note]:
@@ -106,14 +108,16 @@ class NotificationPolicy:
             notes.append(Note("pair-done", ""))
             self._pair_shown = None
         self._pair_code = pair_code
-        if state == "connected" and self._state != "connected":
+        if state == "connected" and self._state != "connected" and self._disconnected_at is not None:
+            self._disconnected_at = None  # back before "disconnected" was shown: say neither
+            self._height = info.get("height")
+        elif state == "connected" and self._state != "connected":
             what = ", ".join(x for x in (info.get("device"),
                                           f"{info['camera']} camera" if info.get("camera") else None) if x)
             notes.append(Note("connected", "iPhone camera is on", what))
             self._height = info.get("height")
         elif state != "connected" and self._state == "connected":
-            notes.append(Note("disconnected", "iPhone disconnected",
-                              "Video apps see a placeholder until it is back."))
+            self._disconnected_at = now
             self._height = None
         elif state == "connected":
             height = info.get("height")
@@ -122,6 +126,15 @@ class NotificationPolicy:
                                   "Video apps still get 1080p."))
             self._height = height or self._height
         self._state = state
+        # "Disconnected" waits as long as the placeholder does. A phone that asks to pair in the meantime (Forget
+        # on the phone) gets the pairing notification instead: both at once queue up and confuse.
+        if self._disconnected_at is not None:
+            if wants_pairing or pair_code:
+                self._disconnected_at = None
+            elif now - self._disconnected_at >= DISCONNECTED_AFTER_S:
+                self._disconnected_at = None
+                notes.append(Note("disconnected", "iPhone disconnected",
+                                  "Video apps see a placeholder until it is back."))
 
         # Plugged in, app not answering.
         if state != "connected" and plug is not None and "not open" in waiting_reason:
