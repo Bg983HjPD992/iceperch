@@ -74,10 +74,16 @@ which bytes go out and in what order (HELLO first, FORMAT before the IDR that fo
   paid team's wildcard profile, so the New App form's bundle-id list was empty); app record created 2026-12-10.
 - Upload: `xcodebuild archive` (Release, `generic/platform=iOS`, team from `ios/.team`) then `-exportArchive`
   with method `app-store-connect`, destination `upload`, `-allowProvisioningUpdates` (uses the Xcode account).
-  `ITSAppUsesNonExemptEncryption = NO` (plain TCP over usbmuxd). Pairing (M4) uses CryptoKit only for key
-  agreement and authentication (X25519, HKDF, HMAC). **Open (user):** M4 step 3 (2026-12-12) also encrypts
-  content (ChaCha20-Poly1305 from CryptoKit), so the export-compliance answer must be revisited before the
-  next upload. Build 0.1.0 (1) uploaded 2026-12-10; 0.1.0 (2) (phone screen) 2026-12-11. Bump `CURRENT_PROJECT_VERSION` right after every upload, so dev builds never share an uploaded build's number (2026-12-11: a dev build numbered 2 made TestFlight think build 2 was installed). The project now says 3: the next upload is 3.
+  `ITSAppUsesNonExemptEncryption = NO`, kept after M4 step 3 started encrypting content (decided 2026-12-12,
+  user). Why: every cryptographic operation goes through CryptoKit, part of iOS (X25519, HKDF, HMAC,
+  ChaCha20-Poly1305), plus the Keychain; no third-party crypto library and no algorithm of our own. Apple
+  puts "encryption limited to that within the Apple operating system" in the row that needs no
+  documentation, and says to set the key to NO when only exempt encryption is used (developer.apple.com
+  "Complying with Encryption Export Regulations" and App Store Connect Help "Export compliance documentation
+  for encryption", read 2026-12-12). Revisit if a non-Apple crypto library (e.g. OpenSSL) or a custom
+  algorithm is ever added: that moves the app to "standard algorithm not provided by the OS" (YES, French
+  declaration if sold in France). Apple notes that exempt use "might" need a US year-end self-classification
+  report; believed not to apply to mass-market apps since the 2021 rule change, but not verified. Build 0.1.0 (1) uploaded 2026-12-10; 0.1.0 (2) (phone screen) 2026-12-11. Bump `CURRENT_PROJECT_VERSION` right after every upload, so dev builds never share an uploaded build's number (2026-12-11: a dev build numbered 2 made TestFlight think build 2 was installed). The project now says 3: the next upload is 3.
   ExportOptions.plist (kept out of the repo, it names the team): `method` app-store-connect, `destination` upload,
   `teamID` from `ios/.team`, `signingStyle` automatic.
 - `ios/Iceperch/PrivacyInfo.xcprivacy`: no tracking, no collected data types; the one required-reason API is
