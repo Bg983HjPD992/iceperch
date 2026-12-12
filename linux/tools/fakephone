@@ -58,6 +58,7 @@ from iceperch import protocol as P  # noqa: E402
 log = logging.getLogger("fakephone")
 
 AUTH_DEADLINE_S = 3.0  # an unauthenticated laptop must pass AUTH or reach the prompt within this, or lose the slot
+MAX_PENDING = 4        # connections in the handshake at once, like the app; one more closes the oldest
 # After a prompt, and growing after attempts that got PAIR_KEY and left before the prompt: PA.PairingLimiter.
 PAIR_TIMEOUT_S = 180.0  # the prompt gives up after this (3 min, like the app)
 
@@ -88,6 +89,13 @@ class Client:
         self.nonce = PA.new_nonce()
         self.pairing: PA.PhonePairing | None = None
         self.prompt_timer: threading.Timer | None = None
+        self.answered = False  # the prompt was answered (Pair/Cancel/timeout)
+        self.msg_reader: P.MessageReader | None = None
+
+    @property
+    def prompting(self) -> bool:
+        """Its pairing prompt is up, waiting for the user."""
+        return self.pairing is not None and self.pairing.code is not None and not self.answered
 
     def start(self) -> None:
         sock_opts(self.sock)
@@ -103,8 +111,7 @@ class Client:
 
     # -- pairing and AUTH (proto 2) ----------------------------------------
     def _auth_deadline(self) -> None:
-        prompting = self.pairing is not None and self.pairing.code is not None
-        if not self.authed and not prompting and not self.closed:
+        if not self.authed and not self.prompting and not self.closed:
             self.close("not authenticated or prompting in time")
 
     def refuse(self, reason: str, **extra) -> None:
@@ -135,9 +142,11 @@ class Client:
             self.send_control(P.pack_json(P.MsgType.AUTH_OK, {"mac": mac.hex()}))
             self.send_control(P.pack_json(P.MsgType.FORMAT, self.phone.format_info()))
             self.authed = True
+            self.msg_reader.max_payload = P.MAX_PAYLOAD
+            self.phone.promote(self)
             self.phone.request_keyframe()
         elif msg.type == P.MsgType.PAIR_REQ and self.pairing is None:
-            wait = self.phone.pair_wait()
+            wait = self.phone.pair_wait(self)
             if wait > 0:
                 return self.refuse("busy", retry_s=float(math.ceil(wait)))
             self.pairing = PA.PhonePairing(phone_id=self.phone.state.phone_id, phone_nonce=self.nonce,
@@ -145,8 +154,9 @@ class Client:
             self.send_control(P.pack_json(P.MsgType.PAIR_KEY, self.pairing.key_message()))
         elif msg.type == P.MsgType.PAIR_REVEAL and self.pairing is not None and self.pairing.code is None:
             code = self.pairing.reveal(P.parse_json(msg.payload))
-            log.info("PAIR prompt: pair with %r? code %s (answer: %s)", self.pairing.name, code,
-                     self.phone.args.pair)
+            replaces = self.phone.state.key_for(self.pairing.laptop_id) is not None
+            log.info("PAIR prompt: pair with %r%s? code %s (answer: %s)", self.pairing.name,
+                     " again (replaces its pairing)" if replaces else "", PA.spaced(code), self.phone.args.pair)
             self.phone.prompt_started()
             if self.phone.args.pair == "ignore":
                 self.prompt_timer = threading.Timer(self.phone.args.pair_timeout, self._answer, args=("timeout",))
@@ -158,11 +168,13 @@ class Client:
     def _answer(self, answer: str) -> None:
         if self.closed:
             return
+        self.answered = True
         self.phone.prompt_ended()
         if answer == "accept":
             self.phone.state.add(self.pairing.laptop_id, self.pairing.key, self.pairing.name)
             log.info("paired with %r", self.pairing.name)
             self.send_control(P.pack_json(P.MsgType.PAIR_OK, self.pairing.ok_message()))
+            threading.Timer(AUTH_DEADLINE_S, self._auth_deadline).start()  # AUTH must follow at once
         else:
             self.refuse("declined" if answer == "decline" else "timeout")
 
@@ -250,7 +262,8 @@ class Client:
                 return
 
     def _reader(self) -> None:
-        reader = P.MessageReader()
+        reader = P.MessageReader(P.MAX_PAYLOAD if self.authed else P.MAX_PAYLOAD_BEFORE_AUTH)
+        self.msg_reader = reader
         while not self.closed:
             try:
                 data = self.sock.recv(65536)
@@ -307,7 +320,8 @@ class FakePhone:
         self.hot = False
         self.camera = args.camera
         self.matrix = "bt709"
-        self.client: Client | None = None
+        self.client: Client | None = None  # passed AUTH (proto 2), or connected (--proto1)
+        self.pending: list[Client] = []    # in the handshake, oldest first
         self.lock = threading.Lock()
         self.format_pending = False  # send FORMAT before the next keyframe
         self.last_caps: tuple[int, int] | None = None
@@ -438,23 +452,43 @@ class FakePhone:
                 sock, addr = server.accept()
             except OSError:
                 return
+            evict = None
             with self.lock:
                 busy = self.client is not None
                 if not busy:
-                    self.client = Client(self, sock, addr)
-                    client = self.client
+                    client = Client(self, sock, addr)
+                    if self.args.proto1:
+                        self.client = client  # no handshake: it is the client straight away
+                    else:
+                        self.pending.append(client)
+                        if len(self.pending) > MAX_PENDING:
+                            evict = next((c for c in self.pending if not c.prompting), None)
             if busy:
                 log.info("second client %s refused (one client at a time)", addr)
                 sock.close()
                 continue
+            if evict is not None:
+                evict.close("too many connections in the handshake; closing the oldest")
             log.info("client %s connected", addr)
             client.start()
             self.request_keyframe()
 
-    def pair_wait(self) -> float:
-        """Seconds before a PAIR_REQ may be taken (0: now)."""
+    def promote(self, client: Client) -> None:
+        """It passed AUTH: it takes the slot, and the others still in the handshake are closed."""
         with self.lock:
-            return PA.PairingLimiter.GAP_S if self.prompt_open else self.limiter.wait(time.monotonic())
+            if client in self.pending:
+                self.pending.remove(client)
+            self.client = client
+            others, self.pending = self.pending, []
+        for other in others:
+            other.close("another laptop authenticated")
+
+    def pair_wait(self, asking: Client) -> float:
+        """Seconds before a PAIR_REQ may be taken (0: now). One pairing at a time: not while a prompt is up
+        or another connection is mid-exchange."""
+        with self.lock:
+            busy = self.prompt_open or any(c is not asking and c.pairing is not None for c in self.pending)
+            return PA.PairingLimiter.GAP_S if busy else self.limiter.wait(time.monotonic())
 
     def pair_aborted(self) -> None:
         with self.lock:
@@ -476,6 +510,8 @@ class FakePhone:
         with self.lock:
             if self.client is client:
                 self.client = None
+            elif client in self.pending:
+                self.pending.remove(client)
 
     def _on_error(self, bus, msg) -> None:
         err, dbg = msg.parse_error()
@@ -500,6 +536,8 @@ class FakePhone:
         server.close()
         if self.client:
             self.client.close("exiting")
+        for c in list(self.pending):
+            c.close("exiting")
         self.pipeline.set_state(Gst.State.NULL)
         return 0
 

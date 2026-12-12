@@ -65,6 +65,31 @@ def compute_vectors() -> dict:
     }
 
 
+class StrictParsing(unittest.TestCase):
+    def test_ids_and_hex(self):
+        good = "0f" * 16
+        self.assertEqual(PA.check_id(good), good)
+        for bad in (good + "\n", good.upper(), " " + good[1:], "0\u0301" * 32):
+            with self.assertRaises(PA.PairingError, msg=repr(bad)):
+                PA.check_id(bad)
+            with self.assertRaises(PA.PairingError, msg=repr(bad)):
+                PA.from_hex(bad, 16, "x")
+        self.assertEqual(PA.from_hex(good, 16, "x"), bytes([15]) * 16)
+
+    def test_retry_s_must_be_finite(self):
+        for raw, want in (("NaN", None), ("Infinity", None), ("-5", 0.0), ("1e9", 300.0), ("true", None), ("3", 3.0)):
+            msg = P.Message(P.MsgType.REFUSED, 0, ('{"reason": "busy", "retry_s": %s}' % raw).encode())
+            with self.assertRaises(PA.Refused) as cm:
+                PA._json(msg)
+            self.assertEqual(cm.exception.retry_s, want, raw)
+
+    def test_reader_cap(self):
+        r = P.MessageReader(P.MAX_PAYLOAD_BEFORE_AUTH)
+        r.feed(P.pack(P.MsgType.HELLO, b"x" * 5000))
+        with self.assertRaises(P.ProtocolError):
+            list(r)
+
+
 class Limiter(unittest.TestCase):
     """Same cases as the Swift PairingLimiter tests."""
 
@@ -153,6 +178,14 @@ class Crypto(unittest.TestCase):
 
 
 class KeyStoreFiles(unittest.TestCase):
+    def test_existing_directory_is_tightened(self):
+        with tempfile.TemporaryDirectory() as d:
+            directory = os.path.join(d, "iceperch")
+            os.makedirs(directory, mode=0o755)
+            os.chmod(directory, 0o755)
+            PA.KeyStore(directory).add(PHONE_ID, b"k" * 32)
+            self.assertEqual(stat.S_IMODE(os.stat(directory).st_mode), 0o700)
+
     def test_private_files_and_round_trip(self):
         with tempfile.TemporaryDirectory() as d:
             directory = os.path.join(d, "iceperch")

@@ -185,8 +185,8 @@ final class AppModel {
 
     // MARK: pairing (V2-PLAN.md M4)
 
-    func answerPrompt(accept: Bool) {
-        server.answerPrompt(accept: accept)
+    func answerPrompt(_ prompt: StreamServer.PairPrompt, accept: Bool) {
+        server.answerPrompt(prompt.id, accept: accept)
         wake()
     }
 

@@ -2,7 +2,10 @@ import Foundation
 import Network
 import IceperchProtocol
 
-/// The phone side of PROTOCOL.md: a TCP server on port 7341 that serves one laptop at a time.
+/// The phone side of PROTOCOL.md: a TCP server on port 7341 that serves one laptop at a time. Until one has
+/// passed AUTH, up to `maxPending` connections may be in the handshake at once, so a peer that keeps
+/// reconnecting cannot keep the real laptop out (review 2026-12-11); the first to pass AUTH takes the slot
+/// and the others are closed.
 ///
 /// It listens on the loopback interface only. usbmuxd delivers the laptop's USB connection to the
 /// phone's loopback, so that is all USB needs, and it keeps the stream (and the Local Network prompt) off
@@ -29,10 +32,14 @@ final class StreamServer: @unchecked Sendable {
         case phoneTooOld
     }
 
-    /// The pairing prompt: shown while a laptop waits for the user's tap (`answerPrompt`).
+    /// The pairing prompt: shown while a laptop waits for the user's tap (`answerPrompt`). `id` ties a tap
+    /// to the prompt it was made on: a tap that arrives after this prompt was replaced does nothing.
     struct PairPrompt: Equatable, Sendable {
+        var id = UUID()
         var name: String
         var code: String
+        /// This laptop id is already paired here: pairing again replaces it.
+        var replaces: Bool
     }
 
     /// An unauthenticated laptop must pass AUTH, or get as far as the pairing prompt, within this, or the
@@ -42,6 +49,12 @@ final class StreamServer: @unchecked Sendable {
     /// An unanswered prompt gives up after this (the laptop waits 185 s). Long enough for someone who
     /// isn't at the desk: every new attempt means a new code on both screens.
     static let promptTimeout: TimeInterval = 180
+    /// Connections still in the handshake at once; one more closes the oldest that is not prompting.
+    static let maxPending = 4
+    /// "Update Iceperch on the computer/app" comes from unauthenticated signals, which anyone can send:
+    /// it stays only while they keep coming, and goes this long after the last one.
+    static let mismatchHold: TimeInterval = 15
+    private static let limiterKey = "pairLimiter"
 
     /// The HELLO/FORMAT contents, read on every new connection.
     var formatInfo: @Sendable () -> FormatInfo
@@ -63,7 +76,13 @@ final class StreamServer: @unchecked Sendable {
     /// or the new bind to 7341 can fail and leave the listener stuck in `.waiting` (seen after a swipe-up).
     private var closingListener: NWListener?
     private var closingSince = Date.distantPast
+    /// The laptop that passed AUTH.
     private var client: Client?
+    /// Connections still in the handshake, oldest first.
+    private var pending: [Client] = []
+    /// The pending connection whose pairing prompt is up.
+    private var prompting: Client?
+    private var prompt: PairPrompt?
     private var running = false
     private let connectedLock = NSLock()
     private var _hasClient = false
@@ -79,14 +98,22 @@ final class StreamServer: @unchecked Sendable {
     private func setPaused(_ value: Bool) { connectedLock.withLock { _paused = value } }
     private var viewing = true
     private var rttMs: Double?
-    private var promptOpen = false
+    private var promptOpen: Bool { prompt != nil }
     /// When the next PAIR_REQ may be taken: 3 s after a prompt, and growing after every attempt that got
-    /// our PAIR_KEY and went away before the prompt (PAIRING.md "Rate limits").
-    private var pairLimiter = PairingLimiter()
+    /// our PAIR_KEY and went away before the prompt (PAIRING.md "Rate limits"). Saved, so relaunching the
+    /// app (or crashing it) does not reset it.
+    private var pairLimiter: PairingLimiter {
+        didSet {
+            if let data = try? JSONEncoder().encode(pairLimiter) {
+                UserDefaults.standard.set(data, forKey: Self.limiterKey)
+            }
+        }
+    }
     private var promptTimer: DispatchWorkItem?
     /// Connections a laptop closed before sending anything: a proto 1 laptop refusing our HELLO.
     private var silentCloses: [Date] = []
     private var mismatch: State?
+    private var mismatchSeen = Date.distantPast
     private var state: State = .stopped {
         didSet { if state != oldValue { let s = state; onStateChange(s) } }
     }
@@ -94,6 +121,8 @@ final class StreamServer: @unchecked Sendable {
     init(store: PairingStore, formatInfo: @escaping @Sendable () -> FormatInfo) {
         self.store = store
         self.formatInfo = formatInfo
+        self.pairLimiter = UserDefaults.standard.data(forKey: Self.limiterKey)
+            .flatMap { try? JSONDecoder().decode(PairingLimiter.self, from: $0) } ?? PairingLimiter()
     }
 
     func start() { queue.async { self.running = true; self.startListener() } }
@@ -104,6 +133,8 @@ final class StreamServer: @unchecked Sendable {
             self.closeListener()
             self.client?.close("server stopped")
             self.client = nil
+            for pending in self.pending { pending.close("server stopped") }
+            self.pending = []
             self.setHasClient(false)
             self.closePrompt()
             self.silentCloses = []
@@ -120,8 +151,13 @@ final class StreamServer: @unchecked Sendable {
         }
     }
 
-    /// The user's answer to the pairing prompt.
-    func answerPrompt(accept: Bool) { queue.async { self.answer(accept: accept, timedOut: false) } }
+    /// The user's answer to the pairing prompt with this id (ignored if that prompt is gone).
+    func answerPrompt(_ id: UUID, accept: Bool) {
+        queue.async {
+            guard self.prompt?.id == id else { return }
+            self.answer(accept: accept, timedOut: false)
+        }
+    }
 
     /// Forget a laptop: it must pair again. Drops it if it is the one connected.
     func forget(_ laptopID: String) {
@@ -180,7 +216,7 @@ final class StreamServer: @unchecked Sendable {
         switch newState {
         case .ready:
             log("listening on loopback port \(Wire.port)")
-            if client == nil { state = mismatch ?? .waiting }
+            if client == nil { state = idleState }
         case .waiting(let error):
             // Not listening (e.g. the port is still held): restart rather than wait for a change that
             // may never come.
@@ -220,22 +256,33 @@ final class StreamServer: @unchecked Sendable {
         let store = self.store
         let handshake = PhoneHandshake(phoneID: store.phoneID, keyFor: { store.key(for: $0) })
         let client = Client(connection: connection, queue: queue, server: self, handshake: handshake)
-        self.client = client
+        pending.append(client)
+        if pending.count > Self.maxPending, let oldest = pending.first(where: { $0 !== prompting }) {
+            oldest.close("too many connections in the handshake; closing the oldest")
+        }
         client.start(hello: handshake.hello(app: formatInfo().app))
-        queue.asyncAfter(deadline: .now() + Self.authDeadline) { [weak self, weak client] in
-            guard let self, let client, client === self.client, !client.authenticated,
-                  !client.handshake.isPrompting else { return }
-            client.close("not authenticated or prompting within \(Int(Self.authDeadline)) s")
+        armDeadline(client, "not authenticated or prompting")
+    }
+
+    /// The connection must pass AUTH, or be showing the prompt, within `authDeadline`. Armed on connect
+    /// and again after the user taps Pair (then AUTH must follow at once).
+    private func armDeadline(_ which: Client, _ what: String) {
+        queue.asyncAfter(deadline: .now() + Self.authDeadline) { [weak self, weak which] in
+            guard let self, let which, self.pending.contains(where: { $0 === which }),
+                  !which.handshake.isPrompting else { return }
+            which.close("\(what) within \(Int(Self.authDeadline)) s")
         }
     }
 
     // MARK: handshake (on queue)
 
     fileprivate func clientHandshake(_ which: Client, _ message: Message) {
-        guard which === client else { return }
+        guard pending.contains(where: { $0 === which }) else { return }
         do {
             let actions = try which.handshake.handle(message, pairWait: { [unowned self] in
-                self.promptOpen ? PairingLimiter.gap : self.pairLimiter.wait()
+                // One pairing at a time: not while a prompt is up or another connection is mid-exchange.
+                let busy = self.promptOpen || self.pending.contains { $0 !== which && $0.handshake.isPairing }
+                return busy ? PairingLimiter.gap : self.pairLimiter.wait()
             })
             perform(actions, which)
         } catch {
@@ -249,19 +296,18 @@ final class StreamServer: @unchecked Sendable {
             case .send(let data):
                 which.send(data)
             case .refuse(let data):
-                if which.handshake.lastRefusal == .proto {
-                    mismatch = .phoneTooOld
-                    state = .phoneTooOld
-                }
+                if which.handshake.lastRefusal == .proto { sawMismatch(.phoneTooOld) }
                 log("refused the laptop: \(which.handshake.lastRefusal?.rawValue ?? "?")")
                 which.sendAndClose(data)
-            case .prompt(let name, let code):
-                log("pairing prompt for \(name)")
-                promptOpen = true
+            case .prompt(let name, let code, let replaces):
+                log("pairing prompt for \(name)\(replaces ? " (replaces its pairing)" : "")")
+                let shown = PairPrompt(name: name, code: code, replaces: replaces)
+                prompt = shown
+                prompting = which
                 let timer = DispatchWorkItem { [weak self] in self?.answer(accept: false, timedOut: true) }
                 promptTimer = timer
                 queue.asyncAfter(deadline: .now() + Self.promptTimeout, execute: timer)
-                onPrompt(PairPrompt(name: name, code: code))
+                onPrompt(shown)
             case .authenticated(let laptopID):
                 authenticated(which, laptopID)
             }
@@ -269,31 +315,50 @@ final class StreamServer: @unchecked Sendable {
     }
 
     private func answer(accept: Bool, timedOut: Bool) {
-        guard promptOpen else { return }
+        guard promptOpen, let which = prompting else { return }
         closePrompt()
-        guard let client, let (laptop, action) = client.handshake.answer(accept: accept, timedOut: timedOut) else {
-            return
-        }
+        guard let (laptop, action) = which.handshake.answer(accept: accept, timedOut: timedOut) else { return }
         if let laptop {
             store.add(laptop)
             log("paired with \(laptop.name)")
+            armDeadline(which, "no AUTH after pairing")
         }
-        perform([action], client)
+        perform([action], which)
     }
 
     private func closePrompt() {
         promptTimer?.cancel()
         promptTimer = nil
-        if promptOpen {
-            promptOpen = false
+        prompting = nil
+        if prompt != nil {
+            prompt = nil
             pairLimiter.promptEnded()
             onPrompt(nil)
         }
     }
 
+    /// An unauthenticated sign that the laptop or this app is out of date. Shown for `mismatchHold` after
+    /// the last one, since anyone can send it.
+    private func sawMismatch(_ which: State) {
+        mismatch = which
+        mismatchSeen = Date()
+        if client == nil { state = which }
+        queue.asyncAfter(deadline: .now() + Self.mismatchHold + 0.1) { [weak self] in
+            guard let self, self.mismatch != nil,
+                  Date().timeIntervalSince(self.mismatchSeen) >= Self.mismatchHold else { return }
+            self.mismatch = nil
+            if self.client == nil { self.state = self.idleState }
+        }
+    }
+
+    private var idleState: State { listener == nil ? .stopped : (mismatch ?? .waiting) }
+
     private func authenticated(_ which: Client, _ laptopID: String) {
         log("laptop \(laptopID.prefix(8)) authenticated")
+        pending.removeAll { $0 === which }
+        client = which
         which.authenticated = true
+        for other in pending { other.close("another laptop authenticated") }
         silentCloses = []
         mismatch = nil
         // PROTOCOL.md proto 2: FORMAT right after AUTH_OK carries what HELLO did in proto 1.
@@ -310,23 +375,28 @@ final class StreamServer: @unchecked Sendable {
     // MARK: called by Client, on queue
 
     fileprivate func clientClosed(_ which: Client, _ why: String) {
-        guard which === client else { return }
         log("laptop disconnected (\(why))")
-        client = nil
-        setHasClient(false)
-        if which.handshake.isPrompting { closePrompt() }
+        if which === client {
+            client = nil
+            setHasClient(false)
+            state = idleState
+            return
+        }
+        guard pending.contains(where: { $0 === which }) else { return }
+        pending.removeAll { $0 === which }
+        if which === prompting { closePrompt() }
         if which.handshake.abortedBeforePrompt {
             pairLimiter.aborted()
             log("pairing attempt ended before the prompt; next one in \(Int(pairLimiter.wait())) s")
         }
-        if !which.authenticated && !which.receivedAny {
+        if !which.receivedAny {
             // A proto 1 laptop reads our HELLO, refuses "proto 2" and closes without a word. (A proto 2
             // laptop always answers HELLO at once.) Twice within 10 s: tell the user to update it.
             let now = Date()
             silentCloses = silentCloses.filter { now.timeIntervalSince($0) < 10 } + [now]
-            if silentCloses.count >= 2 { mismatch = .laptopTooOld }
+            if silentCloses.count >= 2 { sawMismatch(.laptopTooOld) }
         }
-        state = listener == nil ? .stopped : (mismatch ?? .waiting)
+        if client == nil { state = idleState }
     }
 
     fileprivate func clientRTT(_ which: Client, _ rttMs: Double) {
@@ -373,11 +443,17 @@ private final class Client: @unchecked Sendable {
     private let queue: DispatchQueue
     private weak var server: StreamServer?
     let handshake: PhoneHandshake
-    /// Passed AUTH: only now does it get FORMAT, video and the rest.
-    var authenticated = false
+    /// Passed AUTH: only now does it get FORMAT, video and the rest, and may send large messages.
+    var authenticated = false {
+        didSet { reader.maxPayload = authenticated ? Wire.maxPayload : Wire.maxPayloadBeforeAuth }
+    }
     /// The laptop has sent at least one byte (see `clientClosed`).
     private(set) var receivedAny = false
-    private var reader = MessageReader()
+    private var reader: MessageReader = {
+        var reader = MessageReader()
+        reader.maxPayload = Wire.maxPayloadBeforeAuth
+        return reader
+    }()
     private var pingTimer: DispatchSourceTimer?
     private var lastHeard = Date()
     private var closed = false

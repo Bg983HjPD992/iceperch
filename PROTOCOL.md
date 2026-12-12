@@ -17,7 +17,9 @@ other with an "update" message (see "Old and new").
   (`libusbmuxd` / `pymobiledevice3` usbmux connect, or `iproxy 7341 7341` during development).
 - Wi-Fi (2.0, M6): the phone advertises `_iceperch._tcp` over Bonjour; same port, same protocol,
   plus an encryption layer on top of proto 2's pairing (to be specified in M6).
-- One client at a time. A second connection gets closed by the phone.
+- One client at a time. While no laptop has passed AUTH, up to 4 connections may be in the handshake at once
+  (a fifth closes the oldest one that is not showing a prompt); the first to pass AUTH takes the slot and
+  the others are closed. Once a laptop has passed AUTH, any further connection is closed.
 
 ## Message framing
 
@@ -31,7 +33,8 @@ Every message, in both directions:
 | 4      | 4    | length  | payload length in bytes, big-endian u32 |
 | 8      | n    | payload |                                         |
 
-A receiver that sees a bad magic or a length over 16 MiB closes the connection and reconnects.
+A receiver that sees a bad magic or a length over 16 MiB closes the connection and reconnects. Before the
+handshake is done (AUTH_OK and FORMAT received, or AUTH passed on the phone) the limit is 4 KiB on both sides.
 Unknown `type` values are skipped (read and discard `length` bytes), so new message types
 do not break older peers.
 
@@ -133,7 +136,9 @@ Fields may be added; receivers ignore unknown fields.
 Why: the phone's server listens on loopback, which every app on the phone shares, so "it came through the
 USB cable" proves nothing. Rationale, threat model and limits: PAIRING.md.
 
-Notation: `enc(x)` = u16 BE length of `x` + `x` (strings as UTF-8). Binary values in JSON are lowercase hex.
+Notation: `enc(x)` = u16 BE length of `x` + `x` (strings as UTF-8). Binary values in JSON are lowercase hex,
+exactly the stated length (no spaces, capitals or other characters; checked on bytes, not characters).
+A number in JSON that is not finite is invalid.
 Ids are 16 random bytes (32 hex digits); nonces 32 random bytes. SHA-256, HMAC-SHA256, HKDF-SHA256
 (RFC 5869) and X25519 (RFC 7748).
 
@@ -152,7 +157,8 @@ Ids are 16 random bytes (32 hex digits); nonces 32 random bytes. SHA-256, HMAC-S
 
 Before AUTH_OK the phone sends only HELLO, PING, PONG, PAIR_KEY, PAIR_OK and REFUSED, and skips everything
 it receives except PING, PAIR_REQ, PAIR_REVEAL and AUTH. A peer that has neither passed AUTH nor reached
-the pairing prompt (a valid PAIR_REVEAL) within 3 s is closed, so it cannot keep the one client slot.
+the pairing prompt (a valid PAIR_REVEAL) within 3 s is closed, and so is one that does not send AUTH within
+3 s of PAIR_OK, so a peer cannot hold a place in the handshake.
 
 ### Pairing
 
@@ -174,7 +180,9 @@ On a connection whose HELLO names a phone the laptop has no key for (or one that
    - `key = HKDF(shared, salt T, info "iceperch key", 32 bytes)`.
    The laptop shows the code in a desktop notification and `iceperch status`; the phone shows
    "Pair with <name>? Code NNN NNN. Tap Pair only if the computer shows the same code." (the name with
-   control and format characters removed, ≤ 63 characters).
+   control and format characters removed, ≤ 63 characters). If `laptop_id` is already paired, the prompt
+   says pairing again replaces that pairing (ids are not secret: a fake phone learns the laptop's id).
+   A tap counts only for the prompt it was made on.
 5. Pair → the phone stores `key` against `laptop_id` (Keychain) and sends PAIR_OK
    `{mac: HMAC(key, "iceperch-pair-ok" ‖ T)}`; the laptop checks it and stores `key` against `phone_id`
    (`~/.config/iceperch/pairing.json`, 0600). Cancel → REFUSED `declined`; no answer in 3 minutes → REFUSED

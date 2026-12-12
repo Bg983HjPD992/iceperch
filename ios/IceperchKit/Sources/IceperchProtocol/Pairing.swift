@@ -112,15 +112,22 @@ public enum PairingError: Error, Equatable {
 extension Data {
     public var hex: String { map { String(format: "%02x", $0) }.joined() }
 
+    /// Lowercase hex only, `count` bytes. Checked on UTF-8 bytes: counting Characters would let a digit
+    /// followed by combining marks pass as one character (review 2026-12-11).
     public init?(hex: String, count: Int) {
-        guard hex.count == count * 2 else { return nil }
+        let utf8 = Array(hex.utf8)
+        guard utf8.count == count * 2 else { return nil }
+        func nibble(_ c: UInt8) -> UInt8? {
+            switch c {
+            case UInt8(ascii: "0")...UInt8(ascii: "9"): return c - UInt8(ascii: "0")
+            case UInt8(ascii: "a")...UInt8(ascii: "f"): return c - UInt8(ascii: "a") + 10
+            default: return nil
+            }
+        }
         var out = Data(capacity: count)
-        var index = hex.startIndex
-        for _ in 0..<count {
-            let next = hex.index(index, offsetBy: 2)
-            guard let byte = UInt8(hex[index..<next], radix: 16) else { return nil }
-            out.append(byte)
-            index = next
+        for k in stride(from: 0, to: utf8.count, by: 2) {
+            guard let hi = nibble(utf8[k]), let lo = nibble(utf8[k + 1]) else { return nil }
+            out.append(hi << 4 | lo)
         }
         self = out
     }
@@ -148,8 +155,9 @@ public final class PhoneHandshake {
         case send(Data)
         /// Send, then close the connection.
         case refuse(Data)
-        /// Show "Pair with <name>? Code <code>" and wait for the user (`answer`).
-        case prompt(name: String, code: String)
+        /// Show "Pair with <name>? Code <code>" and wait for the user (`answer`). `replaces`: this laptop
+        /// id is already paired here; pairing again replaces its key (say so: the id is not secret).
+        case prompt(name: String, code: String, replaces: Bool)
         /// The laptop proved it holds the key: send FORMAT and start serving video.
         case authenticated(laptopID: String)
     }
@@ -245,7 +253,7 @@ public final class PhoneHandshake {
             self.key = PairingCrypto.key(shared: shared, transcript: transcript)
             self.transcript = transcript
             self.privateKey = nil
-            return [.prompt(name: request.name, code: code)]
+            return [.prompt(name: request.name, code: code, replaces: keyFor(request.laptopID) != nil)]
         default:
             return []  // anything else before AUTH is skipped (PROTOCOL.md)
         }
@@ -276,11 +284,10 @@ public final class PhoneHandshake {
         return [.send(Encode.object(.authOK, ["mac": reply.hex])), .authenticated(laptopID: laptopID)]
     }
 
+    /// 32 lowercase hex digits, checked on UTF-8 bytes (see `Data(hex:)`): every field that goes into
+    /// `enc` is bounded by these checks, so its length precondition cannot be reached from the wire.
     static func id(_ value: Any?) throws -> String {
-        guard let text = value as? String, text.count == 32,
-              text.allSatisfy({ ("0"..."9").contains($0) || ("a"..."f").contains($0) }) else {
-            throw PairingError.bad("id")
-        }
+        guard let text = value as? String, Data(hex: text, count: 16) != nil else { throw PairingError.bad("id") }
         return text
     }
 
@@ -297,7 +304,7 @@ public final class PhoneHandshake {
 /// only appears after the reveal. So each such attempt makes the next PAIR_REQ wait: 3 s, doubling, up to
 /// 5 minutes; the count is forgotten after 10 quiet minutes. A real laptop reveals at once and never pays
 /// this. A prompt that ends (Pair, Cancel, timeout) also holds off the next one for 3 s.
-public struct PairingLimiter: Sendable {
+public struct PairingLimiter: Sendable, Codable {
     public static let gap: TimeInterval = 3
     public static let maxWait: TimeInterval = 300
     public static let forgetAfter: TimeInterval = 600

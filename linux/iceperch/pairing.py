@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -35,7 +36,8 @@ KEY_LEN = 32
 ID_HEX_LEN = 32          # ids are 16 random bytes, lowercase hex
 NAME_MAX = 63            # characters of a laptop name shown on the phone
 
-_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+_ID_RE = re.compile(r"[0-9a-f]{32}")
+_HEX_RE = re.compile(r"[0-9a-f]*")
 
 
 HANDSHAKE_STEP_S = 2.0   # each answer in the handshake must come within this
@@ -101,18 +103,16 @@ def new_nonce() -> bytes:
 
 
 def check_id(value) -> str:
-    if not isinstance(value, str) or not _ID_RE.match(value):
+    if not isinstance(value, str) or not _ID_RE.fullmatch(value):  # fullmatch: "$" allows a trailing "\n"
         raise PairingError("bad id")
     return value
 
 
 def from_hex(value, length: int, what: str) -> bytes:
-    if not isinstance(value, str) or len(value) != 2 * length:
+    """Exactly `length` bytes as lowercase hex (bytes.fromhex alone accepts spaces and capitals)."""
+    if not isinstance(value, str) or len(value) != 2 * length or not _HEX_RE.fullmatch(value):
         raise PairingError(f"bad {what}")
-    try:
-        return bytes.fromhex(value)
-    except ValueError:
-        raise PairingError(f"bad {what}") from None
+    return bytes.fromhex(value)
 
 
 def clean_name(name) -> str:
@@ -339,7 +339,8 @@ def _json(msg: P.Message) -> dict:
     obj = P.parse_json(msg.payload)
     if msg.type == P.MsgType.REFUSED:
         retry = obj.get("retry_s")
-        raise Refused(str(obj.get("reason", "?"))[:20], float(retry) if isinstance(retry, (int, float)) else None)
+        ok = isinstance(retry, (int, float)) and not isinstance(retry, bool) and math.isfinite(retry)
+        raise Refused(str(obj.get("reason", "?"))[:20], min(max(float(retry), 0.0), 300.0) if ok else None)
     return obj
 
 
@@ -359,6 +360,7 @@ class LaptopAuth:
                   on_code: Callable[[str | None], None] = lambda code: None) -> tuple[str, dict]:
         """Returns (phone id, the phone's FORMAT: what HELLO carried in proto 1)."""
         io = MessageIO(sock, reader, stopping)
+        reader.max_payload = P.MAX_PAYLOAD_BEFORE_AUTH  # small messages only until the phone proved itself
         hello = P.parse_json(io.expect((P.MsgType.HELLO,), HANDSHAKE_STEP_S).payload)
         proto = hello.get("proto")
         if proto == 1:
@@ -394,6 +396,7 @@ class LaptopAuth:
         if not macs_equal(mac, want):
             raise PairingError("the phone could not prove it holds this computer's key: not using it")
         fmt = P.parse_json(io.expect((P.MsgType.FORMAT,), HANDSHAKE_STEP_S).payload)
+        reader.max_payload = P.MAX_PAYLOAD
         if isinstance(fmt.get("device"), str):
             self.store.note_device(phone_id, fmt["device"])
         return phone_id, fmt
@@ -538,6 +541,7 @@ class KeyStore:
 
     def _save(self) -> None:
         os.makedirs(self.directory, mode=0o700, exist_ok=True)
+        os.chmod(self.directory, 0o700)  # makedirs leaves an existing directory as it was
         fd, tmp = tempfile.mkstemp(prefix=".pairing-", dir=self.directory)
         try:
             os.fchmod(fd, 0o600)

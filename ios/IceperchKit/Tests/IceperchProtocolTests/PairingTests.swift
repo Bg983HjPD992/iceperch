@@ -124,7 +124,7 @@ enum Vectors {
         #expect(keyReply.0 == .pairKey)
         #expect(keyReply.1["pub"] as? String == Vectors.phonePub)
         #expect(h.isPairing)
-        #expect(try h.handle(reveal, pairWait: { 0 }) == [.prompt(name: "latitude", code: Vectors.code)])
+        #expect(try h.handle(reveal, pairWait: { 0 }) == [.prompt(name: "latitude", code: Vectors.code, replaces: false)])
         #expect(h.isPrompting)
         let (laptop, ok) = try #require(h.answer(accept: true))
         #expect(laptop?.key.hex == Vectors.key)
@@ -199,6 +199,44 @@ enum Vectors {
         l.aborted(now: t0)
         l.promptEnded(now: t0)  // a prompt never shortens a wait already earned
         #expect(l.wait(now: t0) == 6)
+    }
+
+    @Test func combiningMarksInAnIdAreRefusedNotCrashing() throws {
+        // Review 2026-12-11: "0" + 2100 U+0301 is one Character and sorted inside "0"..."9", so a Character
+        // check passed 32 of them (134 KB) and enc() trapped on the 64 KiB precondition at PAIR_REVEAL.
+        let huge = String(repeating: "0" + String(repeating: "\u{0301}", count: 2100), count: 32)
+        let bad = message(.pairRequest, ["proto": 2, "id": huge, "name": "x", "commit": Vectors.commit])
+        #expect(throws: PairingError.self) { try handshake().handle(bad, pairWait: { 0 }) }
+        for text in ["+f" + String(repeating: "0", count: 30), String(repeating: "A", count: 32),
+                     String(repeating: "0", count: 31) + " ", String(repeating: "0", count: 32) + "\n"] {
+            #expect(Data(hex: text, count: 16) == nil, "\(text)")
+        }
+        #expect(Data(hex: String(repeating: "0f", count: 16), count: 16) == Data(repeating: 15, count: 16))
+    }
+
+    @Test func promptSaysWhenItReplacesAPairing() throws {
+        let h = handshake(keys: [Vectors.laptopID: Data(repeating: 1, count: 32)])
+        _ = try h.handle(pairRequest, pairWait: { 0 })
+        #expect(try h.handle(reveal, pairWait: { 0 }) == [.prompt(name: "latitude", code: Vectors.code, replaces: true)])
+    }
+
+    @Test func readerCapsPayloadBeforeAuth() throws {
+        var reader = MessageReader()
+        reader.maxPayload = Wire.maxPayloadBeforeAuth
+        reader.feed(Encode.object(.pairRequest, ["pad": String(repeating: "x", count: 5000)]))
+        #expect(throws: ProtocolError.self) { try reader.next() }
+    }
+
+    @Test func limiterSurvivesARelaunch() throws {
+        var l = PairingLimiter()
+        let t0 = Date()
+        l.aborted(now: t0)
+        l.aborted(now: t0)
+        let restored = try JSONDecoder().decode(PairingLimiter.self, from: JSONEncoder().encode(l))
+        #expect(abs(restored.wait(now: t0) - 6) < 0.001)
+        var again = restored
+        again.aborted(now: t0)  // the count carried over too: 12 s, not 3
+        #expect(abs(again.wait(now: t0) - 12) < 0.001)
     }
 
     @Test func codeIsSixDigitsAndSpaced() {

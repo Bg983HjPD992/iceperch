@@ -85,14 +85,16 @@ The key itself never crosses the wire. Nothing secret is stored before the user 
 
 ### Rate limits and slots
 
-The phone serves one laptop at a time. An unauthenticated peer must pass AUTH or reach the prompt (a
-valid PAIR_REVEAL) within 3 s or it is dropped, so it can neither hold the slot nor sit between PAIR_KEY
-and the reveal. Only one pairing prompt exists at a time, and a new PAIR_REQ within 3 s of a prompt ending
+The phone serves one laptop at a time. Until one has passed AUTH, up to 4 connections may be in the
+handshake (a fifth closes the oldest that is not prompting), and the first to pass AUTH takes the slot, so
+a peer that keeps reconnecting cannot keep the real laptop out. An unauthenticated peer must pass AUTH or
+reach the prompt (a valid PAIR_REVEAL) within 3 s, and AUTH within 3 s of PAIR_OK, or it is dropped.
+Before AUTH, messages over 4 KiB close the connection on both sides. Only one pairing prompt exists at a time, and a new PAIR_REQ within 3 s of a prompt ending
 is refused `busy`. Each attempt that got PAIR_KEY and ended before the prompt makes the next PAIR_REQ wait
 3 s, then 6, 12, 24 ... up to 5 minutes (refused `busy` with that `retry_s`); the count is forgotten after
 10 minutes without one. A real laptop reveals at once, so only a cable pulled mid-pairing costs it 3 s.
 Against a go-between this leaves about 7 tries in the 3 minutes a laptop shows its code: odds about 1 in
-140 000 with 6 digits. An unanswered prompt gives up after 3 minutes. The laptop's
+140 000 with 6 digits. The phone saves the limit, so relaunching (or crashing) the app does not reset it. An unanswered prompt gives up after 3 minutes. The laptop's
 notification with the code stays on screen until pairing ends (paired, cancelled or timed out) and is then
 closed, so a stale code never sits next to a new one. The laptop waits 30 s before asking a phone again
 after Cancel.
@@ -106,14 +108,15 @@ replaces a key.
 ### Versions
 
 proto goes from 1 to 2. A proto 1 laptop refuses HELLO `proto: 2` and closes without a word; the phone
-notices two such closes within 10 s and shows "Update Iceperch on the computer". A proto 2 laptop refuses
+notices two such closes within 10 s and shows "Update Iceperch on the computer". Anyone can fake that
+signal (or a REFUSED `proto`), so the message goes 15 s after the last one. A proto 2 laptop refuses
 a proto 1 phone with "update the app" in `iceperch status`.
 
 ## Threats and what happens
 
 | Attacker | Can | Cannot |
 |---|---|---|
-| Another app on the phone, Iceperch open | Connect to 7341 and receive HELLO (`proto, app`, a random pairing id, a nonce). Send PAIR_REQ and get a prompt on screen (at most one per ~3 s, and fewer once it abandons attempts; each needing a tap). Hold the client slot for up to 3 s at a time (denial of service). | Get FORMAT, video or audio. Pair without the user tapping Pair. Make its prompt show the code the real laptop shows, except by 1-in-10 000 luck. |
+| Another app on the phone, Iceperch open | Connect to 7341 and receive HELLO (`proto, app`, a random pairing id, a nonce). Send PAIR_REQ and get a prompt on screen (at most one per ~3 s, and fewer once it abandons attempts; each needing a tap). Take places in the handshake (4 at once, 3 s each), and make the phone's pairing wait by abandoning attempts (denial of service; a paired laptop's AUTH is not slowed). | Get FORMAT, video or audio. Pair without the user tapping Pair. Make its prompt show the code the real laptop shows, except by 1-in-10 000 luck. |
 | Another app on the phone, Iceperch closed, listening on 7341 ("fake phone") | Take the laptop's connection and receive its AUTH (useless: it binds the attacker's own nonce) or PAIR_REQ. Show its own fake prompt, if it is the foreground app. | Pass the laptop's check of AUTH_OK without the key, so the laptop takes no video from it. Relay a pairing between the laptop and the real app without the codes differing. |
 | Another local user on the laptop | Reach the phone through usbmuxd. | Read the owner's key (0600). Pair without a tap on the phone. |
 | Someone who reads the owner's `pairing.json` | Authenticate as that laptop, and receive video whenever the phone is plugged into their machine with the app open. | Anything once the user taps Forget on the phone. |
@@ -129,10 +132,11 @@ a proto 1 phone with "update the app" in `iceperch status`.
    while Iceperch is closed, it can pair with the laptop by showing its own matching code. The laptop then
    takes video from that app. The user has to start pairing in the wrong app, and the laptop's
    notification names only the code, not the app. Is that acceptable for 1.1?
-3. **Denial of service by an app on the phone**, by holding the single slot (3 s at a time), by asking
-   to pair over and over (one prompt per ~3 s), or by abandoning attempts on purpose so the phone makes
-   the next pairing wait (up to 5 minutes; a paired laptop is not affected, AUTH has no such limit). The
-   user can see the prompts, but cannot stop them except by deleting the app.
+3. **Denial of service by an app on the phone**: flooding the handshake (it can close the real laptop's
+   connection by opening new ones fast enough; the laptop retries), asking to pair over and over (one
+   prompt per ~3 s), or abandoning attempts so the phone makes the next pairing wait (up to 5 minutes; a
+   paired laptop is not affected, AUTH has no such limit). The user can see the prompts, but cannot stop
+   them except by deleting the app.
 4. **No encryption on USB.** Deliberate (see "Not goals"). Wi-Fi in M6 adds it, keyed from this pairing.
 5. **Pairing ids are stable per install.** An app on the phone can read the phone's pairing id from HELLO.
    It is random and used by nothing else, but it is a stable identifier while Iceperch stays installed.
@@ -163,3 +167,28 @@ a proto 1 phone with "update the app" in `iceperch status`.
   produce the same commitment, transcript, code, key and MACs).
 - End to end: `linux/tests/test_pairing_service.py` (fakephone), `ios/tools/phoneprobe --no-key`,
   `--wrong-key`, `--forget` against the real phone.
+
+## Review log
+
+**2026-12-11, our own review:** a go-between could grind the code by abandoning attempts after PAIR_KEY,
+unseen and unlimited. Fixed: the attempt limit and 6 digits ("Pairing" and "Rate limits" above).
+
+**2026-12-11, independent review (a fresh reviewer given only this file, PROTOCOL.md and the code):**
+
+| # | Finding | Status |
+|---|---|---|
+| 1 | High. A relay between the laptop and the real app (see "Pairing") passes AUTH through and then reads and injects the stream in clear: "no encryption on USB" contradicts goals 1 and 3. | Step 3: encrypt everything after AUTH, on every transport. |
+| 2 | High. An id of 32 "characters" made of digits with combining marks passed the check (Swift counted Characters), and `enc` then trapped on its 64 KiB precondition: any peer could crash the app, which also reset the attempt limit. | Fixed: ids and hex checked on UTF-8 bytes (lowercase only, exact length); the limit is saved. |
+| 3 | Medium. One slot: a peer reconnecting at once kept the laptop out indefinitely; a prompting peer held it 180 s; unauthenticated signals made "Update…" messages stick. | Fixed: 4 places in the handshake, first AUTH wins; messages expire after 15 s. |
+| 4 | Medium. No limit on the laptop: a fake phone could make it pair over and over, each with a new code. | Step 2: the laptop pairs only after the user clicks Pair in its notification (or runs `iceperch pair`), within 5 minutes, with the same attempt limit. |
+| 5 | Medium-low. An unauthenticated REFUSED `bad-mac` made the laptop stop using a working key. | Step 2: the laptop always tries AUTH first and keeps its key; after `unknown`/`bad-mac` it pairs on the same connection, only once the user has clicked. |
+| 6 | Low. A prompt could replace a known laptop's key without saying so (ids are not secret). | Fixed: the prompt says "Pair with … again? It replaces the pairing you have now." |
+| 7 | Low. No AUTH deadline after PAIR_OK. | Fixed: 3 s. |
+| 8 | Low. A tap applied to whatever prompt was current. | Fixed: a tap counts only for the prompt it was made on. |
+| 9 | Low. Parsing: trailing newline in ids, spaces and capitals in hex, non-finite `retry_s`, 16 MiB messages before AUTH. | Fixed: strict ids and hex, finite `retry_s` (0–300 s), 4 KiB before AUTH. |
+| 10 | Note. Stale text (4-digit odds, "3 s" slot), the key directory's mode is not tightened if it already exists, HELLO's `app` tells an app the installed version, no tests of the app's server itself. | Text fixed; directory mode tightened; `app` kept (low value, useful for "update" messages); the app's server is covered by phoneprobe on the real phone. |
+
+Its answers to the questions: 6 digits with the limit is adequate once 2 and 4 are fixed (it suggested
+the laptop click); HKDF with T as salt is sound; nothing missing from the transcript; for encryption,
+a small AEAD layer rather than TLS-PSK (poor external-PSK support in Python's `ssl`).
+

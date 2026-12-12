@@ -36,7 +36,7 @@ struct ContentView: View {
                     Color.black.opacity(0.5).ignoresSafeArea()
                         .contentShape(Rectangle())
                         .onTapGesture { model.touched() }  // never flips, never answers
-                    PairPromptView(prompt: prompt, answer: model.answerPrompt)
+                    PairPromptView(prompt: prompt) { model.answerPrompt(prompt, accept: $0) }
                         .padding(22)
                         .frame(maxWidth: 420)
                         .background(RoundedRectangle(cornerRadius: 28, style: .continuous).fill(Color(white: 0.13)))
@@ -83,7 +83,7 @@ struct ContentView: View {
                     // The centre slot turns into the pairing prompt while a laptop waits for an answer;
                     // the bar grows to fit it.
                     if let prompt = model.pairPrompt {
-                        PairPromptView(prompt: prompt, answer: model.answerPrompt)
+                        PairPromptView(prompt: prompt) { model.answerPrompt(prompt, accept: $0) }
                             .padding(.vertical, 12)
                     } else {
                         statusLine
@@ -283,7 +283,7 @@ struct PairPromptView: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            Text("Pair with “\(prompt.name)”?")
+            Text(prompt.replaces ? "Pair with “\(prompt.name)” again?" : "Pair with “\(prompt.name)”?")
                 .font(.headline)
                 .lineLimit(2)
                 .multilineTextAlignment(.center)
@@ -292,7 +292,9 @@ struct PairPromptView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
                 .accessibilityLabel("Code \(prompt.code.map(String.init).joined(separator: " "))")
-            Text("Tap Pair only if the computer shows the same code.")
+            Text(prompt.replaces
+                 ? "It replaces the pairing you have now. Tap Pair only if the computer shows the same code."
+                 : "Tap Pair only if the computer shows the same code.")
                 .font(.caption)
                 .foregroundStyle(.gray)
                 .multilineTextAlignment(.center)

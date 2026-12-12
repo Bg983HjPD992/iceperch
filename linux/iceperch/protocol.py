@@ -15,6 +15,9 @@ MAGIC = b"PC"
 HEADER = struct.Struct(">2sBBI")
 HEADER_SIZE = HEADER.size  # 8
 MAX_PAYLOAD = 16 * 1024 * 1024
+# Before AUTH only small JSON messages are expected (PAIR_REQ, the largest, is well under 1 KiB): anything
+# bigger ends the connection, so an unauthenticated peer cannot make either side buffer 16 MiB.
+MAX_PAYLOAD_BEFORE_AUTH = 4096
 DEFAULT_PORT = 7341
 PROTO_VERSION = 2   # breaking changes only: a peer refuses any other value. 2 = pairing and AUTH before anything
 PROTO_REV = 2       # additions both sides can ignore: 2 = CLIENT "rev", PAUSE/RESUME
@@ -112,8 +115,9 @@ class MessageReader:
     Unknown types are returned like any other; callers ignore them (PROTOCOL.md: skip).
     """
 
-    def __init__(self) -> None:
+    def __init__(self, max_payload: int = MAX_PAYLOAD) -> None:
         self._buf = bytearray()
+        self.max_payload = max_payload
 
     def feed(self, data: bytes) -> None:
         self._buf += data
@@ -126,7 +130,7 @@ class MessageReader:
                 magic, msg_type, flags, length = HEADER.unpack_from(buf, pos)
                 if magic != MAGIC:
                     raise ProtocolError(f"bad magic {bytes(magic)!r}")
-                if length > MAX_PAYLOAD:
+                if length > self.max_payload:
                     raise ProtocolError(f"length {length} over limit")
                 end = pos + HEADER_SIZE + length
                 if len(buf) < end:

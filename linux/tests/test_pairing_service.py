@@ -76,7 +76,7 @@ class PairsAndStreams(PairingBase):
         self.assertTrue(self.wait_stats(lambda s: s.state == "pairing" and s.pair_code, 3.0))
         code = self.receiver.stats.pair_code
         self.assertRegex(code, r"^\d{6}$")
-        self.assertIn(f"code {code}", p.log_text())  # the phone's prompt shows the same code
+        self.assertIn(f"code {PA.spaced(code)}", p.log_text())  # the phone's prompt shows the same code
         notes = NT.NotificationPolicy().update(0.0, state="pairing", pair_code=code)
         self.assertEqual([n.key for n in notes], ["pair"])
         self.assertIn(PA.spaced(code), notes[0].summary)
@@ -230,6 +230,68 @@ class GrindingGoBetween(PairingBase):
         self.assertTrue(sent)
         self.assertIsNotNone(closed_at, "a peer that never revealed kept the slot")
         self.assertLess(closed_at, 4.0)
+
+
+class Hardening(PairingBase):
+    """The review's fixes (2026-12-11), against fakephone, which mirrors the app."""
+
+    def raw(self):
+        sock = socket.create_connection(("127.0.0.1", self.port), timeout=0.2)
+        self.addCleanup(sock.close)
+        return sock
+
+    def closed_within(self, sock, seconds: float) -> bool:
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            try:
+                if not sock.recv(65536):
+                    return True
+            except socket.timeout:
+                continue
+            except OSError:
+                return True
+        return False
+
+    def test_a_peer_holding_a_connection_does_not_keep_the_laptop_out(self):
+        self.phone()
+        squatters = [self.raw() for _ in range(2)]  # connected, silent: in the handshake
+        self.connect_receiver()
+        self.assertTrue(self.wait_stats(lambda s: s.state == "connected", 6.0))  # paired then AUTH, past them
+        for sq in squatters:
+            self.assertTrue(self.closed_within(sq, 1.0), "the others were not closed once the laptop got in")
+
+    def test_oversize_message_before_auth_closes(self):
+        self.phone()
+        sock = self.raw()
+        sock.sendall(P.pack(P.MsgType.PAIR_REQ, b"{" + b" " * 5000 + b"}"))
+        self.assertTrue(self.closed_within(sock, 2.0))
+
+    def test_no_auth_after_pairing_is_dropped(self):
+        p = self.phone("--pair-delay", "0.2")
+        sock = socket.create_connection(("127.0.0.1", self.port), timeout=2)
+        self.addCleanup(sock.close)
+        reader = P.MessageReader()
+
+        def next_msg():
+            while True:
+                for m in reader:
+                    if m.type != P.MsgType.PING:
+                        return m
+                data = sock.recv(65536)
+                if not data:
+                    return None
+                reader.feed(data)
+        hello = P.parse_json(next_msg().payload)
+        pairing = PA.LaptopPairing(laptop_id=PA.new_id(), name="lingerer", phone_id=hello["id"],
+                                   phone_nonce=bytes.fromhex(hello["nonce"]))
+        sock.sendall(P.pack_json(P.MsgType.PAIR_REQ, pairing.request()))
+        sock.sendall(P.pack_json(P.MsgType.PAIR_REVEAL, pairing.reveal(P.parse_json(next_msg().payload))))
+        self.assertEqual(next_msg().type, P.MsgType.PAIR_OK)
+        t0 = time.monotonic()
+        sock.settimeout(0.2)
+        self.assertTrue(self.closed_within(sock, 5.0), "a paired peer that never sent AUTH kept the slot")
+        self.assertLess(time.monotonic() - t0, 4.0)
+        self.assertIn("lingerer", p.log_text())
 
 
 if __name__ == "__main__":

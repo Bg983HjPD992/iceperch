@@ -8,6 +8,9 @@ public enum Wire {
     public static let magic: [UInt8] = [0x50, 0x43]  // "PC"
     public static let headerSize = 8
     public static let maxPayload = 16 * 1024 * 1024
+    /// Before AUTH only small JSON messages are expected (the largest, PAIR_REQ, is well under 1 KiB):
+    /// anything bigger closes the connection, so an unauthenticated peer cannot make us buffer 16 MiB.
+    public static let maxPayloadBeforeAuth = 4096
     public static let port: UInt16 = 7341
     /// Breaking changes only: a laptop refuses any other value (PROTOCOL.md). 2 = pairing and AUTH first.
     public static let protoVersion = 2
@@ -133,6 +136,8 @@ public enum Decode {
 /// Partial messages stay buffered. After a ProtocolError the stream is unusable: close it.
 public struct MessageReader: Sendable {
     private var buffer = Data()
+    /// The largest payload accepted; a longer one throws `payloadTooLarge`.
+    public var maxPayload = Wire.maxPayload
 
     public init() {}
 
@@ -150,7 +155,7 @@ public struct MessageReader: Sendable {
             throw ProtocolError.badMagic
         }
         let length = Int(buffer.readBigEndianU32(at: base + 4))
-        guard length <= Wire.maxPayload else { throw ProtocolError.payloadTooLarge(length) }
+        guard length <= maxPayload else { throw ProtocolError.payloadTooLarge(length) }
         let end = base + Wire.headerSize + length
         guard buffer.endIndex >= end else { return nil }
         let message = Message(type: buffer[base + 2], flags: buffer[base + 3],
