@@ -4,7 +4,7 @@
 #
 #   packaging/ppa/build-source.sh [-n N] [-u] [OUTDIR]
 #
-# Version: <debian/changelog version>~ubuntu<release>.<N>, e.g. 0.2.0~ubuntu24.04.1. The "~" keeps it
+# Version: <debian/changelog version>~<release>.<N>, e.g. 0.2.0~24.04.1. The "~" keeps it
 # below the plain 0.2.0 .deb offered on iceperch.com/linux (so Software Updater never offers the same
 # build again), and 24.04 < 26.04 keeps release upgrades going forwards. Raise -n (default 1) to
 # re-upload the same version. -u leaves the packages unsigned (for a look before signing).
@@ -37,7 +37,7 @@ trap 'rm -rf "$work"' EXIT
 
 for s in $SERIES; do
     series=${s%%:*} release=${s#*:}
-    version="$upstream~ubuntu$release.$N"
+    version="$upstream~$release.$N"
     src="$work/iceperch-$version"
     mkdir -p "$src"
     git archive HEAD | tar -x -C "$src"
