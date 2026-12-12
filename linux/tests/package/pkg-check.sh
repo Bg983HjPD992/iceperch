@@ -69,6 +69,14 @@ check "user service running for the logged-in user" systemctl --user is-active i
 check "camera unit ran" systemctl is-active iceperch-camera
 check "status answers" iceperch status
 check "doctor names the camera" sh -c 'iceperch doctor | grep -q "camera \"iPhone Camera\" is"'
+codename=$(. /etc/os-release; echo "${UBUNTU_CODENAME:-}")
+if [ -n "$codename" ]; then  # Ubuntu: updates come from the Launchpad PPA (needs the network)
+    SRCFILE=/etc/apt/sources.list.d/iceperch.sources
+    check "PPA added for $codename" grep -qx "Suites: $codename" "$SRCFILE"
+    check "apt reads the PPA and its signature checks out" sudo apt-get -qq update --error-on=any \
+        -o Dir::Etc::SourceList="$SRCFILE" -o Dir::Etc::SourceParts=- -o APT::Get::List-Cleanup=0
+    check "the PPA offers iceperch" sh -c 'apt-cache policy iceperch | grep -q "launchpadcontent.net/iceperch/ppa/ubuntu $0/main"' "$codename"
+fi
 
 echo "== reinstall (upgrade path) keeps it working"
 pm_reinstall
@@ -78,6 +86,7 @@ check "still one \"iPhone Camera\" ($(labels))" test "$(labels | tr , '\n' | gre
 echo "== uninstall leaves nothing"
 pm_remove
 check "user service stopped" sh -c '! systemctl --user is-active iceperch'
+check "no PPA source left" test ! -e /etc/apt/sources.list.d/iceperch.sources
 after=$(snapshot)
 leftover=$(comm -13 <(echo "$before") <(echo "$after"))
 if [ -z "$leftover" ]; then pass "no files left after remove"; else fail "files left after remove:"; echo "$leftover" | sed 's/^/        /'; fi

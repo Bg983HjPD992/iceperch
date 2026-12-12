@@ -1,3 +1,4 @@
 linux/iceperch/*.py            usr/lib/iceperch/iceperch/
 linux/iceperch/placeholder.png usr/lib/iceperch/iceperch/
 linux/install/package/usr      /
+debian/iceperch-archive-keyring.gpg usr/share/keyrings/

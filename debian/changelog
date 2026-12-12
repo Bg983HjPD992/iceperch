@@ -2,5 +2,7 @@ iceperch (0.2.0) noble; urgency=medium
 
   * First package: the "iPhone Camera" virtual camera and the per-user service,
     installed from App Center with no command line (V2-PLAN M3).
+  * Adds the Launchpad PPA (ppa:iceperch/ppa) as an apt source, with its
+    key, so updates arrive through Software Updater.
 
  -- Iceperch <hello@iceperch.com>  Fri, 11 Dec 2026 18:00:00 -0500
