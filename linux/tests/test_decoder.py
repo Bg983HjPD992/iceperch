@@ -25,8 +25,16 @@ class ChooseDecoderTest(unittest.TestCase):
         self.assertEqual(name, "avdec_h264")
         self.assertTrue(why.startswith("no GPU decoder"), why)
 
+    def test_openh264_when_there_is_no_ffmpeg_decoder(self):
+        # Fedora without RPM Fusion: no avdec_h264, but Cisco's OpenH264 is enabled by default.
+        self.assertEqual(PL.choose_decoder(["avdec_h264", "openh264dec"])[0], "avdec_h264")
+        name, why = PL.choose_decoder(["openh264dec"])
+        self.assertEqual(name, "openh264dec")
+        self.assertTrue(why.startswith("no GPU decoder"), why)
+        self.assertEqual(PL.choose_decoder(["vah264dec", "openh264dec"])[0], "vah264dec")
+
     def test_none(self):
-        with self.assertRaisesRegex(RuntimeError, "gstreamer1.0-libav"):
+        with self.assertRaisesRegex(RuntimeError, "gstreamer1.0-libav.*openh264"):
             PL.choose_decoder([])
 
     def test_this_machine_follows_the_order(self):

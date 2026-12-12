@@ -29,7 +29,8 @@ CLICK_WAIT_S = 3600.0  # how long a shown notification can still be clicked
 
 CLICK_HINT = "Click for more information."
 HELP_URL = "https://iceperch.com/support/"
-HELP_ANCHOR = {"open-app": "app-not-open", "connected": "connected", "disconnected": "disconnected", "hot": "hot"}
+HELP_ANCHOR = {"open-app": "app-not-open", "connected": "connected", "disconnected": "disconnected", "hot": "hot",
+               "camera-missing": "no-camera"}
 
 
 @dataclass

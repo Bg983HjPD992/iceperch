@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import signal
 import sys
 import time
@@ -43,7 +44,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     gi.require_version("Gst", "1.0")
     from gi.repository import GLib, Gst
 
-    from .pipeline import CAMERA_LABEL, OutputPipeline, find_loopback_device, list_loopback_devices
+    from .pipeline import OutputPipeline, find_loopback_device, list_loopback_devices
     from .receiver import Receiver
     from .seat import SeatWatcher
 
@@ -52,15 +53,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     soft, _hard = ST.raise_fd_limit()
     log.info("open-file limit %d", soft)
     device, label = args.device, None
-    if args.sink == "v4l2":
-        if device is None:
-            device = find_loopback_device(CAMERA_LABEL)
-            if device is None:
-                others = ", ".join(f"{d} ({lb})" for d, lb in list_loopback_devices()) or "none"
-                log.error("no v4l2loopback device labelled %r (loopback devices: %s). Load v4l2loopback "
-                          "with card_label=\"%s\" or pass --device /dev/videoN", CAMERA_LABEL, others,
-                          CAMERA_LABEL)
-                return 2
+    if args.sink == "v4l2" and device is not None:
         label = dict(list_loopback_devices()).get(device)
         warn_old_loopback()
 
@@ -82,22 +75,51 @@ def cmd_run(args: argparse.Namespace) -> int:
     from .colour import matrix_for
     from .viewers import DeviceViewers, Viewers
 
+    from . import loopback as LB
+
     seat = SeatWatcher(state_file=args.seat_file)
     output = receiver = viewers = None
+    missing = None  # loopback.Missing: why there is no "iPhone Camera" device yet
+    busy = ""       # why the device could not be opened (logged once per distinct reason)
     notifier = NT.Notifier(enabled=not args.no_notify)
     policy = NT.NotificationPolicy()
 
     def acquire() -> bool:
         """Open the camera and start looking for the phone. False (retry next second) if the device is busy,
         e.g. the previous user's service has not let go of it yet."""
-        nonlocal output, receiver, viewers, policy
+        nonlocal output, receiver, viewers, policy, device, label, missing, busy
+        if args.sink == "v4l2" and args.device is None:
+            # Looked up each time: the package may add the camera after the service started (loopback.py).
+            device = find_loopback_device(args.label)
+            if device is None:
+                why = LB.missing_camera_reason(label=args.label)
+                if why is not None and (missing is None or missing.key != why.key):
+                    log.warning("no camera called %r: %s (fix: %s)", args.label, why.status, "; ".join(why.fix))
+                    notifier.send(NT.Note("camera-missing", why.summary, why.body))
+                missing = why
+                return False
+            if missing is not None or label is None:
+                warn_old_loopback()
+            missing, label = None, dict(list_loopback_devices()).get(device)
+        def cannot(why: str) -> bool:
+            nonlocal busy
+            if why != busy:
+                log.warning("cannot take the camera yet: %s", why)
+            busy = why
+            return False
+
+        if args.sink == "v4l2" and not os.access(device, os.R_OK | os.W_OK):
+            # Desktop sessions get the camera through logind (uaccess); an ssh login or a session that is
+            # not on a seat doesn't, and opening the device would fail every second.
+            return cannot(f"no permission to use {device} (this login is not a desktop session on this "
+                          "computer, or the user is not in the video group)")
         out = OutputPipeline(sink=args.sink, device=device, decoder=args.decoder, on_fatal=fatal)
         try:
             out.start()
         except RuntimeError as e:
             out.stop()
-            log.warning("cannot take the camera yet: %s", e)
-            return False
+            return cannot(f"{e} (another program or user's service still holds it)")
+        busy = ""
 
         def readers_changed(names: list[str]) -> None:
             if names:  # convert for the app that opened the camera (colour.py); keep it after it closes
@@ -148,7 +170,9 @@ def cmd_run(args: argparse.Namespace) -> int:
             if acquire():
                 log.info("%s: camera taken", why)
         if output is None:
-            reason = why if not active else "waiting for the camera to be free"
+            reason = why if not active else (
+                f"no virtual camera: {missing.status}; fix: {'; '.join(missing.fix)}" if missing is not None
+                else f"waiting for the camera: {busy}" if busy else "waiting for the camera to be free")
             server.publish(ST.standby_snapshot(version=__version__, started_at=started_at, reason=reason))
             return GLib.SOURCE_CONTINUE
         snap = ST.build_snapshot(version=__version__, started_at=started_at, output=output, receiver=receiver,
@@ -215,9 +239,10 @@ def main(argv: list[str] | None = None) -> int:
                           "usbmux:///path/to/usbmuxd.sock, or tcp://host:port (fakephone: tcp://127.0.0.1:7341)")
     run.add_argument("--device", help="v4l2loopback device (default: the one labelled 'iPhone Camera')")
     run.add_argument("--sink", choices=("v4l2", "fake"), default="v4l2", help="fake: no device, for testing")
-    run.add_argument("--decoder", choices=("vah264dec", "nvh264dec", "avdec_h264"),
+    run.add_argument("--decoder", choices=("vah264dec", "nvh264dec", "avdec_h264", "openh264dec"),
                      help="force a decoder (default: VA-API, then NVIDIA, then software)")
     run.add_argument("--stats", type=int, default=0, metavar="S", help="log stats every S seconds")
+    run.add_argument("--label", default="iPhone Camera", help=argparse.SUPPRESS)  # tests: a camera that isn't there
     run.add_argument("--seat-file", metavar="PATH", help=argparse.SUPPRESS)  # tests: stands in for logind
     run.add_argument("--no-notify", action="store_true", help="no desktop notifications")
     run.add_argument("-v", "--verbose", action="store_true")

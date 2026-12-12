@@ -140,6 +140,16 @@ class ColourTest(unittest.TestCase):
     def test_software_path_passes_bt601_stream(self):
         self.check_decoder("avdec_h264", "bt601", gpu_convert=False)
 
+    # OpenH264 (Fedora without RPM Fusion): it must hand the stream's colour tags on like avdec_h264 does.
+    def test_openh264_converts_bt709_stream(self):
+        self.check_decoder("openh264dec", "bt709", gpu_convert=False)
+
+    def test_openh264_passes_phone_bt601_stream(self):
+        self.check_decoder("openh264dec", PHONE_601, gpu_convert=False)
+
+    def test_openh264_phone_bt601_stream_bt709_reader(self):
+        self.check_decoder("openh264dec", PHONE_601, gpu_convert=False, target="bt709")
+
 
 if __name__ == "__main__":
     unittest.main()

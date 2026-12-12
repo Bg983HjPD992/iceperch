@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 
 from . import __version__
 from . import status as ST
+from . import loopback as LB
 from . import usbmux
 
 CAMERA_LABEL = "iPhone Camera"
@@ -136,16 +137,7 @@ def module_file(env: Env) -> str | None:
 
 def other_loopback_configs(env: Env) -> list[str]:
     """modprobe.d files other than ours that set v4l2loopback options (Iriun ships one)."""
-    found = []
-    for f in sorted(glob.glob(env.p("/etc/modprobe.d/*.conf"))):
-        if os.path.basename(f) in (OUR_MODPROBE_CONF, OLD_MODPROBE_CONF):
-            continue
-        for line in (_read(f) or "").splitlines():
-            words = line.split()
-            if len(words) >= 2 and words[0] == "options" and words[1] == "v4l2loopback":
-                found.append("/etc/modprobe.d/" + os.path.basename(f))
-                break
-    return found
+    return LB.other_configs(env.root)
 
 
 def check_module(env: Env) -> tuple[Check, bool]:
@@ -155,6 +147,7 @@ def check_module(env: Env) -> tuple[Check, bool]:
         if mod is None:
             fix = [install_cmd(env, {"debian": "v4l2loopback-dkms", "fedora": "akmod-v4l2loopback",
                                      "arch": "v4l2loopback-dkms"}),
+                   "then restart the computer" if LB.packaged(env.root) else
                    "then run linux/install/install.sh from the Iceperch source and reboot"]
             return Check(FAIL, "The v4l2loopback kernel module is not installed for this kernel "
                                f"({platform.release()}). It provides the virtual camera.", fix), False
@@ -173,6 +166,9 @@ def check_module(env: Env) -> tuple[Check, bool]:
     if _version_tuple(v) < (0, 13):
         return Check(WARN, f"v4l2loopback {v or '(unknown version, probably 0.12)'} is loaded. Before 0.13, a "
                            "second camera app closing can end the first app's video.",
+                     ["restart the computer: Iceperch prefers the kernel's own newer v4l2loopback when it has "
+                      "one (Ubuntu 24.04 and later); older releases only have 0.12, which works with that caveat"]
+                     if LB.packaged(env.root) else
                      ["run linux/install/install.sh from the Iceperch source, then reboot"]), True
     return Check(OK, f"v4l2loopback {v} loaded"), True
 
@@ -193,25 +189,25 @@ def check_device(env: Env) -> tuple[Check, str | None]:
     if match:
         extra = f" (all loopback devices: {listing})" if len(devs) > 1 else ""
         return Check(OK, f"camera \"{env.label}\" is {match[0]}{extra}"), match[0]
-    if not os.path.exists(env.p(f"/etc/modprobe.d/{OUR_MODPROBE_CONF}")):
-        return Check(FAIL, f"No camera is called \"{env.label}\" (loopback devices: {listing}), and Iceperch's "
-                           "module settings are not installed.",
-                     ["run linux/install/install.sh from the Iceperch source, then reboot"]), None
-    return Check(FAIL, f"No camera is called \"{env.label}\" (loopback devices: {listing}). The module was "
-                       "loaded before Iceperch's settings, or with another app's settings.",
-                 ["reboot", "or, with every video app closed: sudo modprobe -r v4l2loopback && "
-                            "sudo modprobe v4l2loopback"]), None
+    why = LB.missing_camera_reason(env.root, env.label)
+    text = why.status if why else f"no camera is called \"{env.label}\" (loopback devices: {listing})"
+    return Check(FAIL, text[0].upper() + text[1:] + ".", why.fix if why else ["restart the computer"]), None
 
 
-def check_other_configs(env: Env) -> Check:
+def check_other_configs(env: Env, camera_ok: bool = False) -> Check:
     others = other_loopback_configs(env)
     if not others:
         return Check(OK, "no other app's v4l2loopback settings")
     names = ", ".join(others)
+    if camera_ok:
+        return Check(NOTE, f"another app's v4l2loopback settings are installed ({names}); both cameras exist, "
+                           "so this is fine")
+    fix = (["uninstall the other webcam app (Iceperch never changes its files), or add its camera next to "
+            "Iceperch's: restart the computer"] if LB.packaged(env.root) else
+           ["linux/install/install.sh --disable-conflicting   (moves them aside, never deletes; "
+            "--uninstall puts them back)", "then reboot"])
     return Check(WARN, f"Another app's v4l2loopback settings are installed ({names}; Iriun Webcam ships one). "
-                       "Whichever the kernel reads last decides the camera's name.",
-                 ["linux/install/install.sh --disable-conflicting   (moves them aside, never deletes; "
-                  "--uninstall puts them back)", "then reboot"])
+                       "Whichever the kernel reads last decides the camera's name.", fix)
 
 
 def readers(env: Env, device: str, exclude_pids: set[int]) -> list[str]:
@@ -289,7 +285,7 @@ def run_checks(env: Env) -> list[Check]:
     if loaded:
         dev_check, device = check_device(env)
         add(dev_check)
-    add(check_other_configs(env))
+    add(check_other_configs(env, camera_ok=device is not None and not env.device))
 
     # The service.
     snap = None
@@ -299,6 +295,7 @@ def run_checks(env: Env) -> list[Check]:
         installed = any(os.path.exists(p) for p in env.unit_paths)
         add(Check(FAIL, "The Iceperch service is not running.",
                   ["systemctl --user start iceperch   (logs: journalctl --user -u iceperch)"] if installed else
+                  ["reinstall the iceperch package, then log out and back in"] if LB.packaged(env.root) else
                   ["run linux/install/install.sh from the Iceperch source"]))
     except (OSError, ValueError) as e:
         add(Check(FAIL, f"The Iceperch service did not answer properly ({e.__class__.__name__}).",
@@ -312,6 +309,10 @@ def run_checks(env: Env) -> list[Check]:
             add(Check(WARN, f"The Iceperch service is standing by: {reason}.",
                       ["only the user at the screen gets the camera: switch to the session that should use it"]
                       if "another user" in reason else
+                      ["the device check above says why and what to do"] if reason.startswith("no virtual camera")
+                      else ["log in on the computer's own screen (desktop sessions get the camera)",
+                            "or add the user to the video group: sudo usermod -aG video $USER, then log in again"]
+                      if "no permission" in reason else
                       ["another program or user's service still holds the camera; it should free it within "
                        "seconds", "if this stays: systemctl --user restart iceperch, and report it"]))
             snap = None
@@ -393,7 +394,7 @@ def run_checks(env: Env) -> list[Check]:
         decoder = cam.get("decoder")
         why = cam.get("decoder_reason") or ""
         gpu = {"vapostproc": ", colour on the GPU", "cuda": ", colour on the GPU (CUDA)"}.get(cam.get("convert"), "")
-        if decoder == "avdec_h264":
+        if decoder in ("avdec_h264", "openh264dec"):
             fixes = []
             if why.startswith("fell back"):
                 fixes = ["the GPU decoder failed during this run; systemctl --user restart iceperch tries it again",
@@ -402,7 +403,7 @@ def run_checks(env: Env) -> list[Check]:
                 fixes = ["Intel/AMD: install gstreamer1.0-plugins-bad and intel-media-va-driver (Intel) or "
                          "mesa-va-drivers (AMD), then systemctl --user restart iceperch",
                          "NVIDIA with its own driver: install gstreamer1.0-plugins-bad (nvcodec), then restart"]
-            add(Check(NOTE, "decoding in software (avdec_h264): works, but uses more CPU than a GPU decoder"
+            add(Check(NOTE, f"decoding in software ({decoder}): works, but uses more CPU than a GPU decoder"
                       + (f" ({why})" if why and not fixes else "") + gpu, fixes))
         elif decoder:
             add(Check(OK, f"decoder {decoder}{gpu}" + (f" ({why})" if why else "")))

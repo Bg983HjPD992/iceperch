@@ -259,12 +259,14 @@ def format_status(st: dict) -> str:
     if st.get("standby"):
         return (f"Iceperch {st['version']}, running {_fmt_duration(st['uptime_s'])} (pid {st['pid']})\n"
                 f"  standing by: {st['standby']}.\n"
-                "  This user's service takes the camera and the phone when its session is the active one.")
+                + ("  It starts the camera as soon as the device appears (iceperch doctor explains more)."
+                   if st["standby"].startswith("no virtual camera") else
+                   "  This user's service takes the camera and the phone when its session is the active one."))
     cam, ph, sm = st["camera"], st["phone"], st["stream"]
     mode = {"live": "live video", "held": "holding the last frame", "placeholder": "placeholder"}.get(
         cam["mode"], cam["mode"])
     decoder = {"vah264dec": "vah264dec (VA-API, GPU)", "nvh264dec": "nvh264dec (NVIDIA, GPU)",
-               "avdec_h264": "avdec_h264 (software)"}.get(cam["decoder"], cam["decoder"])
+               "avdec_h264": "avdec_h264 (software)", "openh264dec": "openh264dec (software)"}.get(cam["decoder"], cam["decoder"])
     lines = [
         f"Iceperch {st['version']}, running {_fmt_duration(st['uptime_s'])} (pid {st['pid']})",
         f"  camera   {cam['label'] or '?'} ({cam['device'] or 'no device'}): {mode}, "

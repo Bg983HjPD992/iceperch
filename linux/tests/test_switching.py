@@ -151,6 +151,11 @@ class LifecycleSoftware(LifecycleMixin, SwitchingBase):
     decoder = "avdec_h264"
 
 
+class LifecycleOpenH264(LifecycleMixin, SwitchingBase):
+    """Fedora's software decoder without RPM Fusion."""
+    decoder = "openh264dec"
+
+
 class LifecycleCPUConvert(LifecycleMixin, SwitchingBase):
     """No vapostproc: videoconvertscale converts in the live lane."""
     decoder = "avdec_h264"

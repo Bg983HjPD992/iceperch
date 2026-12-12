@@ -160,7 +160,7 @@ class ChainOnFixturesTest(unittest.TestCase):
         self.t.write("etc/modprobe.d/iceperch.conf", 'options v4l2loopback card_label="iPhone Camera"\n')
         c = by_text(D.run_checks(self.t.env()), "No camera is called")
         self.assertIn("loaded before", c.text)
-        self.assertEqual(c.fix[0], "reboot")
+        self.assertEqual(c.fix[0], "restart the computer")
 
     def test_two_devices_with_the_label(self):
         self.t.module()
@@ -176,10 +176,37 @@ class ChainOnFixturesTest(unittest.TestCase):
         self.assertEqual(by_text(D.run_checks(self.t.env()), "no other app").status, D.OK)
         self.t.write("etc/modprobe.d/iriunwebcam-options.conf",
                      'options v4l2loopback exclusive_caps=1 card_label="Iriun Webcam"\n')
-        c = by_text(D.run_checks(self.t.env()), "Another app's v4l2loopback settings")
-        self.assertEqual(c.status, D.WARN)
+        # Both cameras exist (the package added ours next to Iriun's): only a note.
+        self.t.loopback(1, "Iriun Webcam")
+        c = by_text(D.run_checks(self.t.env()), "another app's v4l2loopback settings")
+        self.assertEqual(c.status, D.NOTE)
         self.assertIn("/etc/modprobe.d/iriunwebcam-options.conf", c.text)
+        # Iriun's settings won and there is no "iPhone Camera": the device check says why, the config check how.
+        shutil.rmtree(self.t.root / "sys/class/video4linux/video0")
+        checks = D.run_checks(self.t.env())
+        dev = by_text(checks, "settings (/etc/modprobe.d/iriunwebcam-options.conf) named")
+        self.assertEqual(dev.status, D.FAIL)
+        self.assertIn("install.sh --disable-conflicting", dev.fix[0])
+        c = by_text(checks, "Whichever the kernel reads last")
+        self.assertEqual(c.status, D.WARN)
         self.assertIn("--disable-conflicting", c.fix[0])
+
+    def test_packaged_install_gives_package_fixes_and_reads_vendor_dirs(self):
+        self.t.module()
+        self.t.write("usr/lib/iceperch/iceperch/__init__.py", "")
+        self.t.write("usr/lib/modprobe.d/iceperch.conf", 'options v4l2loopback card_label="iPhone Camera"\n')
+        self.t.write("etc/modprobe.d/iriunwebcam-options.conf",
+                     'options v4l2loopback exclusive_caps=1 card_label="Iriun Webcam"\n')
+        self.t.loopback(0, "Iriun Webcam")
+        checks = D.run_checks(self.t.env())
+        dev = by_text(checks, "named the virtual camera")
+        self.assertIn("uninstall the other webcam app", dev.fix[0])
+        self.assertNotIn("install.sh", " ".join(f for c in checks for f in c.fix))
+        self.assertNotIn("/usr/lib/modprobe.d/iceperch.conf", dev.text)  # ours is never "another app's"
+        # Iriun's file under a vendor directory is found too.
+        (self.t.root / "etc/modprobe.d/iriunwebcam-options.conf").rename(self.t.root / "x")
+        self.t.write("usr/lib/modprobe.d/iriun.conf", 'options v4l2loopback card_label="Iriun Webcam"\n')
+        self.assertIn("/usr/lib/modprobe.d/iriun.conf", by_text(D.run_checks(self.t.env()), "named the").text)
 
     def test_usbmuxd_missing_and_not_running(self):
         self.t.module()

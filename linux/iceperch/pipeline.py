@@ -95,10 +95,13 @@ CAMERA_LABEL = "iPhone Camera"
 # Decoders in order of preference (V2-PLAN M1): VA-API (Intel, AMD, and NVIDIA via nvidia-vaapi-driver),
 # NVDEC (NVIDIA's proprietary driver), software. GStreamer's va and nvcodec plugins only register their
 # decoders when a working device was found, so "the element exists" already means "a GPU answered".
-DECODERS = ("vah264dec", "nvh264dec", "avdec_h264")
+# Software: FFmpeg's decoder, else OpenH264 (Fedora without RPM Fusion has no avdec_h264, but enables
+# Cisco's openh264 repo by default; OpenH264 2.x decodes the phone's Constrained High stream bit-exactly).
+DECODERS = ("vah264dec", "nvh264dec", "avdec_h264", "openh264dec")
 HARDWARE_DECODERS = ("vah264dec", "nvh264dec")
-SOFTWARE_DECODER = "avdec_h264"
-DECODER_LABELS = {"vah264dec": "VA-API (GPU)", "nvh264dec": "NVIDIA NVDEC (GPU)", "avdec_h264": "software"}
+SOFTWARE_DECODERS = ("avdec_h264", "openh264dec")
+DECODER_LABELS = {"vah264dec": "VA-API (GPU)", "nvh264dec": "NVIDIA NVDEC (GPU)", "avdec_h264": "software",
+                  "openh264dec": "software (OpenH264)"}
 # Elements of the CUDA colour path used with nvh264dec when there is no vapostproc.
 CUDA_CONVERT = ("cudaupload", "cudaconvertscale", "cudadownload")
 NO_GPU_HINT = ("no GPU decoder found: for Intel/AMD install the VA plugin (gstreamer1.0-plugins-bad) and a VA "
@@ -125,9 +128,11 @@ def choose_decoder(available: list[str] | None = None) -> tuple[str, str]:
         return "vah264dec", "VA-API decoder found"
     if "nvh264dec" in have:
         return "nvh264dec", "no VA-API decoder; NVIDIA decoder found"
-    if SOFTWARE_DECODER in have:
-        return SOFTWARE_DECODER, NO_GPU_HINT
-    raise RuntimeError("no H.264 decoder: install gstreamer1.0-libav (software) or a GPU plugin; " + NO_GPU_HINT)
+    for d in SOFTWARE_DECODERS:
+        if d in have:
+            return d, NO_GPU_HINT
+    raise RuntimeError("no H.264 decoder: install gstreamer1.0-libav (Fedora: gstreamer1-plugin-openh264; "
+                       "Arch: gst-libav) or a GPU plugin; " + NO_GPU_HINT)
 
 
 def choose_convert(decoder: str, gpu_convert: bool | None) -> str:
@@ -632,10 +637,11 @@ class OutputPipeline:
 
     def _fall_back_to_software(self, why: str) -> None:
         """Main thread: later connections decode in software. The lane (and its converter) stays."""
-        if self.decoder not in HARDWARE_DECODERS or SOFTWARE_DECODER not in available_decoders():
+        software = [d for d in available_decoders() if d in SOFTWARE_DECODERS]
+        if self.decoder not in HARDWARE_DECODERS or not software:
             return
-        log.warning("%s; using %s from now on", why, SOFTWARE_DECODER)
-        self.decoder = SOFTWARE_DECODER
+        log.warning("%s; using %s from now on", why, software[0])
+        self.decoder = software[0]
         self.decoder_reason = f"fell back to software: {why}"
 
     # -- callbacks --------------------------------------------------------
