@@ -114,25 +114,53 @@ loaded_loopback_labels() {
     return 0
 }
 
+distro_family() {
+    local ids
+    ids=$(. /etc/os-release 2>/dev/null; echo "${ID:-} ${ID_LIKE:-}")
+    case " $ids " in
+        *" fedora "*|*" rhel "*) echo fedora ;;
+        *" arch "*) echo arch ;;
+        *) echo debian ;;
+    esac
+}
+
+# Debian package name -> this distribution's (only the ones preflight can ask for).
+pkgname() {
+    case "$(distro_family):$1" in
+        fedora:python3-gi) echo python3-gobject ;;
+        fedora:gir1.2-gstreamer-1.0) echo gstreamer1 ;;
+        arch:python3-gi) echo python-gobject ;;
+        arch:gir1.2-gstreamer-1.0) echo gstreamer ;;
+        *) echo "$1" ;;
+    esac
+}
+
 preflight() {
     step "Checking requirements"
     local missing=()
     command -v python3 >/dev/null || missing+=(python3)
     if [ -z "${ICEPERCH_SKIP_GST_CHECK:-}" ]; then
         local probe
-        probe=$(PYTHONPATH="$SRC" python3 - <<'EOF' 2>/dev/null
+        probe=$(FAMILY=$(distro_family) PYTHONPATH="$SRC" python3 - <<'EOF' 2>/dev/null
 import gi
 gi.require_version("Gst", "1.0")
 from gi.repository import Gst
 Gst.init(None)
-need = {"v4l2sink": "gstreamer1.0-plugins-good", "compositor": "gstreamer1.0-plugins-base",
-        "imagefreeze": "gstreamer1.0-plugins-good", "pngdec": "gstreamer1.0-plugins-good", "h264parse": "gstreamer1.0-plugins-bad",
-        "capssetter": "gstreamer1.0-plugins-good", "avdec_h264": "gstreamer1.0-libav",
-        "videoconvertscale": "gstreamer1.0-plugins-base", "textoverlay": "gstreamer1.0-plugins-base"}
-print(" ".join(sorted({pkg for el, pkg in need.items() if Gst.ElementFactory.find(el) is None})))
+import os
+fam = os.environ.get("FAMILY", "debian")
+base, good, bad = {"fedora": ("gstreamer1-plugins-base", "gstreamer1-plugins-good", "gstreamer1-plugins-bad-free"),
+                   "arch": ("gst-plugins-base", "gst-plugins-good", "gst-plugins-bad")}.get(
+    fam, ("gstreamer1.0-plugins-base", "gstreamer1.0-plugins-good", "gstreamer1.0-plugins-bad"))
+soft = {"fedora": "gstreamer1-plugin-openh264", "arch": "gst-libav"}.get(fam, "gstreamer1.0-libav")
+need = {"v4l2sink": good, "compositor": base, "imagefreeze": good, "pngdec": good, "h264parse": bad,
+        "capssetter": good, "videoconvertscale": base, "textoverlay": base}
+missing = {pkg for el, pkg in need.items() if Gst.ElementFactory.find(el) is None}
+if not any(Gst.ElementFactory.find(d) for d in ("avdec_h264", "openh264dec")):
+    missing.add(soft)  # a software H.264 decoder (Fedora: OpenH264 from Cisco's repo, enabled by default)
+print(" ".join(sorted(missing)))
 print("va" if Gst.ElementFactory.find("vah264dec") and Gst.ElementFactory.find("vapostproc") else "no-va")
 EOF
-) || missing+=(python3-gi gir1.2-gstreamer-1.0)
+) || missing+=($(pkgname python3-gi) $(pkgname gir1.2-gstreamer-1.0))
         if [ -n "$probe" ]; then
             local pkgs va
             pkgs=$(printf '%s\n' "$probe" | sed -n 1p)
@@ -145,7 +173,9 @@ EOF
     fi
     command -v usbmuxd >/dev/null || [ -n "$SYSROOT" ] || missing+=(usbmuxd)
     if [ "${#missing[@]}" -gt 0 ]; then
-        die "missing packages; install them with:  sudo apt install ${missing[*]}"
+        local cmd
+        cmd=$(case $(distro_family) in fedora) echo "sudo dnf install" ;; arch) echo "sudo pacman -S" ;; *) echo "sudo apt install" ;; esac)
+        die "missing packages; install them with:  $cmd ${missing[*]}"
     fi
     say "  ok"
 }

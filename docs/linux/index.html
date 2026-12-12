@@ -27,17 +27,32 @@
 <main class="wrap">
 <h1>Set up your computer</h1>
 <p>Iceperch has two parts: the app on your iPhone, and a small service on your Linux computer that turns the phone's video into a camera called "iPhone Camera". This page installs the computer part. You only do it once.</p>
-<p class="muted">Early beta: these steps are for Ubuntu 24.04. Other distributions may work; please <a href="../support/">tell us how it went</a>.</p>
+<p class="muted">Early beta: tested on Ubuntu 24.04 and 26.04. Linux Mint, Pop!_OS and other Ubuntu-based systems use the same download. Other distributions: <a href="#install">see below</a>, and please <a href="../support/">tell us how it went</a>.</p>
 
-<!-- FUTURE (V2-PLAN M3): the one-click download goes here, as a new first section
-     <section id="download"> "Download iceperch.deb" ... </section>. The sections below keep their
-     ids and order; #install becomes the command-line alternative. -->
+<section id="download">
+<h2>1. Install it</h2>
+<ul class="buttons">
+<li><a class="primary" href="https://github.com/Bg983HjPD992/iceperch/releases/latest/download/iceperch.deb">Download iceperch.deb</a></li>
+</ul>
+<ol class="steps">
+<li>Open the downloaded file (it's in your <strong>Downloads</strong> folder). App Center opens it.</li>
+<li>Click <strong>Install</strong> and enter your password.</li>
+</ol>
+<p>That's all: the camera and its service are set up for every account on the computer, and start by themselves from now on. Updates arrive through <strong>Software Updater</strong> with the rest of your system.</p>
+<h3 id="fallback">If App Center won't open the file</h3>
+<p>Some versions of App Center don't open downloaded packages. Open a terminal (Ctrl+Alt+T) and run this instead; tap or click it to select all of it:</p>
+<pre><code>sudo apt install ~/Downloads/iceperch.deb</code></pre>
+<h3 id="iriun">If you have Iriun Webcam (or another virtual camera app)</h3>
+<p>Iceperch never changes another app's files. Where the system allows it, both cameras appear side by side. If they can't (older systems), Iceperch tells you in a notification and in <code>iceperch doctor</code>, and you choose: uninstall the other app, or keep it and use it instead.</p>
+<h3 id="uninstall">Uninstalling</h3>
+<p>Remove Iceperch in App Center like any other app (or <code>sudo apt remove iceperch</code>). Nothing of it is left behind.</p>
+</section>
 
 <section id="install">
-<h2>1. Install it</h2>
-<p>Open a terminal on the computer (Ctrl+Alt+T on Ubuntu) and run these three commands, one at a time. Tap or click a command to select all of it.</p>
+<h2>Other distributions, and developers</h2>
+<p>On Fedora, Arch and others (or to run Iceperch from its source), open a terminal and run these three commands, one at a time.</p>
 <ol class="steps">
-<li>Install what Iceperch needs:
+<li>Install what Iceperch needs (Ubuntu and Debian names; on other systems the installer tells you the right command if something is missing):
 <pre><code>sudo apt install git usbmuxd python3-gi gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav</code></pre>
 </li>
 <li>Download Iceperch:
@@ -48,13 +63,13 @@
 </li>
 </ol>
 <h3 id="password">What the installer asks</h3>
-<p>Run it as your normal user, not with sudo. It asks for <strong>your password once</strong>: it needs it to install the virtual camera's settings, which live in a system folder. Everything else (the service itself) is installed just for you. If a package is missing it stops and tells you the exact <code>sudo apt install</code> line to run.</p>
-<h3 id="iriun">If you have Iriun Webcam (or another virtual camera app)</h3>
+<p>Run it as your normal user, not with sudo. It asks for <strong>your password once</strong>: it needs it to install the virtual camera's settings, which live in a system folder. Everything else (the service itself) is installed just for you. If a package is missing it stops and tells you the exact command to run.</p>
+<h3 id="iriun-script">Iriun Webcam and the installer</h3>
 <p>The installer won't quietly change another app's camera settings. If it finds them, it stops, explains, and changes nothing. To let Iceperch take over, run:</p>
 <pre><code>iceperch/linux/install/install.sh --disable-conflicting</code></pre>
 <p>The other app's settings file is renamed, never deleted. To undo everything later:</p>
 <pre><code>iceperch/linux/install/install.sh --uninstall</code></pre>
-<p class="hint">Uninstalling removes Iceperch and puts the other app's settings back.</p>
+<p class="hint">Uninstalling removes Iceperch and puts the other app's settings back. If you later install iceperch.deb, it replaces this install by itself.</p>
 </section>
 
 <section id="phone">
@@ -70,7 +85,7 @@
 <h2>3. Check it</h2>
 <p>In your video app or browser, choose the camera called <strong>iPhone Camera</strong>. To see what the service is doing, run:</p>
 <pre><code>iceperch status</code></pre>
-<p class="hint">If the terminal says <code>iceperch: command not found</code>, the installer has just created the folder it lives in (<code>~/.local/bin</code>), and Ubuntu adds that folder to your path at login. Log out and back in, or run <code>~/.local/bin/iceperch status</code> for now.</p>
+<p class="hint">Installed with the script and the terminal says <code>iceperch: command not found</code>? The installer has just created the folder it lives in (<code>~/.local/bin</code>), and Ubuntu adds that folder to your path at login. Log out and back in, or run <code>~/.local/bin/iceperch status</code> for now.</p>
 </section>
 
 <section id="help">

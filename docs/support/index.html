@@ -36,7 +36,13 @@
 <h2 id="faq">Common problems</h2>
 <dl>
 <dt id="no-camera">"iPhone Camera" isn't in my browser's or app's camera list</dt>
-<dd><p>Run <code>iceperch status</code>. If the service isn't running, run the installer again (<a href="../linux/#install">step 1</a>); it tells you what's wrong. If it is running, close and reopen the browser or app, then pick "iPhone Camera" in its camera settings. In Chrome, Zoom and Teams the camera only appears while the service is running, so check it is before opening them.</p></dd>
+<dd><p>Run <code>iceperch doctor</code>: it checks each step and says what to fix. The usual causes, which Iceperch also shows in a notification:</p>
+<ul>
+<li><strong>"Restart to finish setting up Iceperch":</strong> the virtual camera's kernel module was busy (a video app had a camera open) while Iceperch was installed. Restart the computer.</li>
+<li><strong>"Another webcam app is using the virtual camera":</strong> see <a href="#iriun">Iriun</a> below.</li>
+<li><strong>"Iceperch needs one more package":</strong> this system's kernel doesn't include the virtual camera module. <code>iceperch doctor</code> gives the install command.</li>
+</ul>
+<p>If doctor says all is well, close and reopen the browser or app, then pick "iPhone Camera" in its camera settings. In Chrome, Zoom and Teams the camera only appears while the service is running, so check <code>iceperch status</code> before opening them.</p></dd>
 
 <dt id="app-not-open">The iPhone is plugged in but there's no video ("Open Iceperch on it to start the camera")</dt>
 <dd><p><strong>What to do:</strong> unlock the iPhone, open the Iceperch app and leave it on the screen. Video starts within a second or two; you don't need to restart anything on the computer.</p>
@@ -52,8 +58,9 @@
 <dt id="hot">"iPhone is hot"</dt>
 <dd><p>The phone was getting warm, so it now sends 720p instead of 1080p, which takes less work. Your video app still gets a 1080p camera and doesn't notice, but the picture is a little softer. It goes back to full quality when the phone cools down. To help: take it out of its case, keep it out of the sun, and avoid charging it from a hot laptop.</p></dd>
 
-<dt id="iriun">The installer stopped because of Iriun (or another virtual camera)</dt>
-<dd><p>That's on purpose: it won't change another app's settings without asking. Run <code>iceperch/linux/install/install.sh --disable-conflicting</code> to set the other app's settings aside (renamed, never deleted). <code>--uninstall</code> puts them back. See <a href="../linux/#iriun">the setup page</a>.</p></dd>
+<dt id="iriun">Iriun Webcam (or another virtual camera app) is installed</dt>
+<dd><p>Iceperch never changes another app's files. On newer systems (Ubuntu 26.04, for example) both cameras appear side by side and there's nothing to do. On older ones the system can only name one virtual camera, and the other app's settings win: Iceperch says so in a notification and in <code>iceperch doctor</code>. Uninstall the other app and restart if you want to use Iceperch.</p>
+<p>The command-line installer (<code>install.sh</code>) stops instead and changes nothing. Run <code>iceperch/linux/install/install.sh --disable-conflicting</code> to set the other app's settings aside (renamed, never deleted); <code>--uninstall</code> puts them back. See <a href="../linux/#iriun-script">the setup page</a>.</p></dd>
 
 <dt id="secure-boot">The virtual camera module won't load (Secure Boot)</dt>
 <dd><p>Iceperch uses the v4l2loopback kernel module. If it was built by DKMS and Secure Boot is on, the kernel refuses it until you enrol the signing key: Ubuntu asks you to set a one-time password while installing <code>v4l2loopback-dkms</code>, and the blue "MOK management" screen at the next reboot asks for it (choose "Enroll MOK"). Check with <code>mokutil --sb-state</code> and <code>sudo modprobe v4l2loopback</code>. If you're stuck, <a href="https://github.com/Bg983HjPD992/iceperch/issues/new/choose">report it</a> with what those commands print.</p></dd>
