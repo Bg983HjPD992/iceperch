@@ -454,6 +454,7 @@ class LaptopAuth:
         self.store = store
         self.name = name or laptop_name()
         self.window_until = float("-inf")
+        self.last_refusal: str | None = None  # the reason of the last REFUSED of a known key
         self.limiter = PairingLimiter()
         self._lock = threading.Lock()
 
@@ -497,6 +498,7 @@ class LaptopAuth:
                 if e.reason not in ("unknown", "bad-mac"):
                     raise
                 # The phone keeps the connection open after these, for pairing on it (PROTOCOL.md).
+                self.last_refusal = e.reason
                 log.info("the iPhone refused this computer's key (%s); it needs pairing again", e.reason)
         key = self._pair(io, phone_id, phone_nonce, on_code)
         return phone_id, self._auth(io, phone_id, phone_nonce, key)

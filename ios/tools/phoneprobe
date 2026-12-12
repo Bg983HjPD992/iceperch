@@ -308,7 +308,8 @@ def authenticate(args, sock: socket.socket, reader: P.MessageReader) -> dict:
         for phone_id in list(store.phones()):
             store.add(phone_id, bytes(32))
     auth = PA.LaptopAuth(store, name="phoneprobe")
-    auth.allow_pairing()  # running phoneprobe is the click
+    if not args.wrong_key:
+        auth.allow_pairing()  # running phoneprobe is the click (--wrong-key: stop at the refusal instead)
 
     def on_code(code):
         if code:
@@ -316,7 +317,10 @@ def authenticate(args, sock: socket.socket, reader: P.MessageReader) -> dict:
                   "matches (or Cancel to test that).", flush=True)
 
     t0 = time.monotonic()
-    phone_id, fmt = auth.handshake(sock, reader, on_code=on_code)
+    try:
+        phone_id, fmt = auth.handshake(sock, reader, on_code=on_code)
+    finally:
+        args.last_refusal = auth.last_refusal
     print(f"authenticated phone {phone_id[:8]}… in {(time.monotonic() - t0) * 1000:.0f} ms")
     return fmt
 
@@ -391,6 +395,15 @@ def probe(args) -> int:
         if args.wrong_key and e.reason == "bad-mac":
             print("no problems (a wrong key is refused)")
             return 0
+        return 1
+    except PA.NeedsPairing:
+        # --wrong-key: the phone answered REFUSED and kept the connection for pairing (PROTOCOL.md).
+        reason = args.last_refusal
+        print(f"phone refused: {reason} (connection kept open for pairing)")
+        if args.wrong_key and reason == "bad-mac":
+            print("no problems (a wrong key is refused)")
+            return 0
+        print("PROBLEM: expected REFUSED bad-mac")
         return 1
     except (P.ProtocolError, TimeoutError, OSError) as e:
         print(f"PROBLEM: handshake failed: {e}")
