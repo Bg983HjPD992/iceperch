@@ -206,66 +206,132 @@ class ServiceNotificationsTest(unittest.TestCase):
         self.assertIsNone(svc.poll())
 
 
+FAKE_SERVER_XML = """<node><interface name="org.freedesktop.Notifications">
+<method name="Notify"><arg type="s" direction="in"/><arg type="u" direction="in"/><arg type="s" direction="in"/>
+ <arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="as" direction="in"/>
+ <arg type="a{sv}" direction="in"/><arg type="i" direction="in"/><arg type="u" direction="out"/></method>
+<method name="CloseNotification"><arg type="u" direction="in"/></method>
+<method name="GetCapabilities"><arg type="as" direction="out"/></method>
+<method name="GetServerInformation"><arg type="s" direction="out"/><arg type="s" direction="out"/>
+ <arg type="s" direction="out"/><arg type="s" direction="out"/></method>
+</interface></node>"""
+
+
+class FakeNotificationServer:
+    """org.freedesktop.Notifications on a private bus: records Notify and CloseNotification, and clicks."""
+
+    def __init__(self, address: str, caps=("actions", "body")) -> None:
+        from gi.repository import Gio, GLib
+        self.GLib = GLib
+        self.caps = list(caps)
+        self.shown: list[tuple] = []   # (id, summary, body, actions, urgency)
+        self.closed: list[int] = []
+        self.next_id = 7
+        self.conn = Gio.DBusConnection.new_for_address_sync(
+            address, Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
+            None, None)
+        iface = Gio.DBusNodeInfo.new_for_xml(FAKE_SERVER_XML).interfaces[0]
+        self.conn.register_object(NT.NOTIFY_PATH, iface, self._call)
+        self.conn.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName",
+                            GLib.Variant("(su)", (NT.NOTIFY_DEST, 4)), None, Gio.DBusCallFlags.NONE, 2000, None)
+
+    def _call(self, _conn, _sender, _path, _iface, method, params, invocation):
+        V = self.GLib.Variant
+        if method == "Notify":
+            _app, replaces, _icon, summary, body, actions, hints, _t = params.unpack()
+            nid = replaces or self.next_id
+            if not replaces:
+                self.next_id += 1
+            self.shown.append((nid, summary, body, actions, hints.get("urgency")))
+            invocation.return_value(V("(u)", (nid,)))
+        elif method == "CloseNotification":
+            self.closed.append(params.unpack()[0])
+            invocation.return_value(None)
+        elif method == "GetCapabilities":
+            invocation.return_value(V("(as)", (self.caps,)))
+        else:
+            invocation.return_value(V("(ssss)", ("fake", "test", "1", "1.2")))
+
+    def click(self, nid: int, action: str = "pair", conn=None) -> None:
+        (conn or self.conn).emit_signal(None, NT.NOTIFY_PATH, NT.NOTIFY_DEST, "ActionInvoked",
+                                        self.GLib.Variant("(us)", (nid, action)))
+
+
 class PairingNotificationTest(unittest.TestCase):
-    """The pairing code stays on screen until pairing ends, then the service closes it; a new code replaces
-    the old one (libnotify 0.8: --print-id / --replace-id). With a click action notify-send prints the id only
-    on closing, so the pairing notification has none: this fake prints it at once and exits, as the real one
-    does without an action."""
+    """One pairing notification over D-Bus: "Pair this iPhone?" with a Pair button while a phone waits for
+    the user, replaced by the code once pairing runs, closed when it ends. A click counts only from the
+    notification server and only on the notification shown."""
 
-    def test_new_code_replaces_and_end_closes(self):
-        with tempfile.TemporaryDirectory() as d:
-            record, closed, ids = Path(d) / "argv.txt", Path(d) / "closed.txt", Path(d) / "next-id"
-            ids.write_text("41\n")
-            fake = Path(d) / "notify-send"
-            fake.write_text(f'#!/bin/sh\necho "$*" | tr "\\n" " " >> {record}\necho >> {record}\n'
-                            # like the server: a replaced notification keeps its id
-                            f'for a; do case "$a" in --replace-id=*) echo "${{a#*=}}"; exit 0;; esac; done\n'
-                            f'cat {ids}\nexpr $(cat {ids}) + 1 > {ids}\n')
-            closer = Path(d) / "close"
-            closer.write_text(f'#!/bin/sh\necho "$1" >> {closed}\n')
-            for f in (fake, closer):
-                f.chmod(0o755)
-            saved = {k: os.environ.get(k) for k in ("ICEPERCH_NOTIFY_SEND", "ICEPERCH_NOTIFY_CLOSE")}
-            os.environ.update(ICEPERCH_NOTIFY_SEND=str(fake), ICEPERCH_NOTIFY_CLOSE=str(closer))
-            try:
-                n = NT.Notifier()
-            finally:
-                for k, v in saved.items():
-                    if v is None:
-                        os.environ.pop(k, None)
-                    else:
-                        os.environ[k] = v
-            policy = NT.NotificationPolicy()
-            lines = lambda p: p.read_text().splitlines() if p.exists() else []
+    def setUp(self):
+        from gi.repository import Gio
+        from .support import LoopThread
+        self.dbus = Gio.TestDBus.new(Gio.TestDBusFlags.NONE)
+        self.dbus.up()
+        self.addCleanup(self.dbus.down)
+        self.loop = LoopThread()
+        self.addCleanup(self.loop.stop)
+        address = self.dbus.get_bus_address()
+        self.server = FakeNotificationServer(address)
+        self.clicks = []
+        self.n = NT.PairingNotification(lambda: self.clicks.append(1), bus_address=address)
+        self.policy = NT.NotificationPolicy()
 
-            def tick(t, code):
-                for note in policy.update(t, state="pairing" if code else "waiting", pair_code=code):
-                    n.send(note)
+    def tick(self, t, *, code=None, wants=False, state=None):
+        for note in self.policy.update(t, state=state or ("pairing" if code else "waiting"),
+                                       waiting_reason="x", pair_code=code, wants_pairing=wants):
+            if note.key in NT.PAIRING_KEYS:  # as Notifier.send
+                self.n.show(note)
 
-            tick(0.0, "111111")
-            self.assertTrue(wait_for(lambda: len(lines(record)) == 1, timeout=5))
-            tick(1.0, "111111")  # same attempt: nothing new
-            tick(2.0, "222222")  # pairing timed out and started again before a tick saw it end
-            self.assertTrue(wait_for(lambda: len(lines(record)) == 2, timeout=5))
-            first, second = lines(record)
-            for line in (first, second):
-                self.assertIn("--urgency=critical", line)
-                self.assertNotIn("--action", line)
-                self.assertIn("--print-id", line)
-            self.assertNotIn("--replace-id", first)
-            self.assertIn("code 111 111", first)
-            self.assertIn("--replace-id=41", second)
-            self.assertIn("code 222 222", second)
-            tick(3.0, None)  # paired (or cancelled): the code goes
-            self.assertTrue(wait_for(lambda: lines(closed) == ["41"], timeout=5))  # replaced, so the same id
-            tick(4.0, "333333")  # cancelled, asked again 30 s later: a fresh notification, nothing to replace
-            self.assertTrue(wait_for(lambda: len(lines(record)) == 3, timeout=5))
-            self.assertNotIn("--replace-id", lines(record)[2])
-            tick(5.0, None)
-            self.assertTrue(wait_for(lambda: lines(closed) == ["41", "42"], timeout=5))
-            time.sleep(0.3)
-            self.assertEqual(len(lines(record)), 3)
+    def test_ask_click_code_close(self):
+        self.tick(0.0, wants=True)
+        self.assertEqual(len(self.server.shown), 1)
+        nid, summary, _body, actions, urgency = self.server.shown[0]
+        self.assertIn("Pair this iPhone", summary)
+        self.assertEqual(actions, ["default", "Pair", "pair", "Pair"])
+        self.assertEqual(urgency, 2)
+        self.tick(1.0, wants=True)  # still waiting: nothing new
+        self.assertEqual(len(self.server.shown), 1)
 
+        self.server.click(nid + 100)  # someone else's notification
+        self.server.click(nid, "other")
+        from gi.repository import Gio
+        stranger = Gio.DBusConnection.new_for_address_sync(
+            self.dbus.get_bus_address(),
+            Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
+        self.server.click(nid, conn=stranger)  # right id, but not from the notification server
+        time.sleep(0.3)
+        self.assertEqual(self.clicks, [])
+        self.server.click(nid)
+        self.assertTrue(wait_for(lambda: self.clicks == [1], timeout=3))
 
-if __name__ == "__main__":
-    unittest.main()
+        self.tick(2.0, code="123456")
+        self.assertEqual(self.server.shown[-1][0], nid)  # replaced in place
+        self.assertIn("123 456", self.server.shown[-1][1])
+        self.assertEqual(self.server.shown[-1][3], [])  # the code has no button
+        self.tick(3.0)  # paired: closed
+        self.assertEqual(self.server.closed, [nid])
+        self.tick(4.0, state="connected")
+        self.assertEqual(len(self.server.shown), 2)
+
+    def test_asked_once_while_the_phone_stays(self):
+        self.tick(0.0, wants=True)
+        self.tick(1.0, code="111111")
+        self.tick(2.0, wants=True)  # Cancel on the phone: no new question while it stays
+        self.assertEqual(len(self.server.shown), 2)
+        self.assertEqual(len(self.server.closed), 1)
+        for note in self.policy.update(3.0, state="waiting", waiting_reason="no iPhone plugged in over USB"):
+            self.n.show(note)
+        self.tick(4.0, wants=True)  # plugged in again: asked again
+        self.assertEqual(len(self.server.shown), 3)
+
+    def test_no_buttons_points_to_the_command(self):
+        self.server.caps = ["body"]
+        self.tick(0.0, wants=True)
+        self.assertEqual(self.server.shown[0][3], [])
+        self.assertIn("iceperch pair", self.server.shown[0][2])
+
+    def test_availability(self):
+        self.assertEqual(self.n.availability(), "ok")
+        none = NT.PairingNotification(lambda: None, bus_address="unix:path=/nonexistent/bus")
+        self.assertEqual(none.availability(), "none")
+        none.show(NT.Note("pair-ask", "x", "y"))  # never raises

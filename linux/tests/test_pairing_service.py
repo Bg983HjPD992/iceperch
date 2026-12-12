@@ -32,8 +32,15 @@ class PairingBase(SwitchingBase):
         self.keys_dir = os.path.join(self.tmp.name, "laptop")
         self.phone_state = os.path.join(self.tmp.name, "phone.json")
 
-    def connect_receiver(self) -> None:
+    def phone(self, *args: str):
+        # Phones here start unpaired with this test's laptop (keys_dir), unless the test gives --state.
+        return super().phone(*args, "--unpaired")
+
+    def connect_receiver(self, allow: bool = True) -> None:
+        """allow: the user has clicked Pair (the window is open), as most of these tests need."""
         self.auth = PA.LaptopAuth(PA.KeyStore(self.keys_dir), name="test-laptop")
+        if allow:
+            self.auth.allow_pairing()
         self.receiver = Receiver(f"tcp://127.0.0.1:{self.port}", self.out, auth=self.auth)
         self.receiver.start()
 
@@ -82,6 +89,44 @@ class PairsAndStreams(PairingBase):
         self.assertIn(PA.spaced(code), notes[0].summary)
         self.assertIsNotNone(self.rec.wait_live(4.0, after=p.ready_at), self.dump_phone_logs())
         self.assertIsNone(self.receiver.stats.pair_code)
+
+
+class PairsOnlyAfterTheClick(PairingBase):
+    def test_no_pairing_until_allowed_then_at_once(self):
+        self.connect_receiver(allow=False)
+        self.settle_placeholder()
+        p = self.phone()
+        self.assertTrue(self.wait_stats(lambda s: s.wants_pairing, 3.0), self.receiver.stats.waiting_reason)
+        self.assertEqual(self.receiver.stats.waiting_reason, PA.NEEDS_PAIRING)
+        time.sleep(1.0)
+        self.assertNotIn("PAIR prompt", p.log_text(), "paired without the user's click")
+        notes = NT.NotificationPolicy().update(0.0, state="waiting", waiting_reason=PA.NEEDS_PAIRING,
+                                               wants_pairing=True)
+        self.assertEqual([n.key for n in notes], ["pair-ask"])
+        t = time.monotonic()
+        self.receiver.allow_pairing()  # the click
+        self.assertIsNotNone(self.rec.wait_live(3.0, after=t), self.dump_phone_logs())
+        self.assertIsNone(self.receiver.stats.wants_pairing)
+        self.assertEqual(p.log_text().count("PAIR prompt"), 1)
+
+    def test_the_window_closes_at_the_answer(self):
+        self.connect_receiver()
+        self.settle_placeholder()
+        p = self.phone("--pair", "decline")
+        self.assertTrue(self.wait_stats(lambda s: s.wants_pairing, 5.0), self.receiver.stats.waiting_reason)
+        self.assertFalse(self.auth.pairing_allowed())
+        self.assertEqual(p.log_text().count("PAIR prompt"), 1)
+
+    def test_known_laptop_needs_no_click(self):
+        self.connect_receiver()
+        self.settle_placeholder()
+        p = self.phone("--state", self.phone_state)
+        self.assertIsNotNone(self.rec.wait_live(3.0, after=p.ready_at), self.dump_phone_logs())
+        self.assertFalse(self.auth.pairing_allowed())  # closed at the phone's Pair
+        p.kill()
+        time.sleep(0.5)
+        p2 = self.phone("--state", self.phone_state)
+        self.assertIsNotNone(self.rec.wait_live(3.0, after=p2.ready_at), self.dump_phone_logs())
 
 
 class Refusals(PairingBase):

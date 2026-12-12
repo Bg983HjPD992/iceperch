@@ -237,6 +237,7 @@ class MiniPhone(threading.Thread):
                                                   "nonce": self.nonce.hex()})
         reader = P.MessageReader()
         pairing = None
+        failed = False
         while True:
             data = self.sock.recv(65536)
             if not data:
@@ -258,15 +259,19 @@ class MiniPhone(threading.Thread):
                     self.keys[pairing.laptop_id] = pairing.key
                     self.send(P.MsgType.PAIR_OK, pairing.ok_message())
                 elif msg.type == P.MsgType.AUTH:
+                    # As the app: the first failed AUTH keeps the connection for pairing; a second closes it.
                     key = self.keys.get(body["id"])
-                    if key is None:
-                        self.send(P.MsgType.REFUSED, {"reason": "unknown"})
-                        return
                     ids = dict(phone_id=self.phone_id, laptop_id=body["id"], phone_nonce=self.nonce,
                                laptop_nonce=bytes.fromhex(body["nonce"]))
-                    if not PA.macs_equal(bytes.fromhex(body["mac"]), PA.auth_mac(key, "laptop", **ids)):
-                        self.send(P.MsgType.REFUSED, {"reason": "bad-mac"})
-                        return
+                    reason = ("unknown" if key is None else
+                              None if PA.macs_equal(bytes.fromhex(body["mac"]), PA.auth_mac(key, "laptop", **ids))
+                              else "bad-mac")
+                    if reason:
+                        self.send(P.MsgType.REFUSED, {"reason": reason})
+                        if failed or pairing is not None:
+                            return
+                        failed = True
+                        continue
                     mac = bytes(32) if self.bad_auth else PA.auth_mac(key, "phone", **ids)
                     self.send(P.MsgType.AUTH_OK, {"mac": mac.hex()})
                     self.send(P.MsgType.FORMAT, {"proto": 2, "device": "iPhone15,2", "camera": "rear"})
@@ -278,6 +283,7 @@ class Handshake(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.auth = PA.LaptopAuth(PA.KeyStore(self.tmp.name), name=NAME)
+        self.auth.allow_pairing()  # the user clicked Pair
         self.phone_keys: dict = {}
 
     def connect(self, **phone_kw):
@@ -306,35 +312,39 @@ class Handshake(unittest.TestCase):
         self.assertEqual(phone.events, ["AUTH"])
         self.assertEqual(codes, [])
 
-    def test_wrong_key_is_refused_then_pairs_again(self):
+    def test_wrong_key_is_refused_then_pairs_on_the_same_connection(self):
         self.auth.store.add(PHONE_ID, b"w" * 32)
         self.phone_keys[self.auth.store.laptop_id] = b"r" * 32
-        with self.assertRaises(PA.Refused) as cm:
-            self.connect()
-        self.assertEqual(cm.exception.reason, "bad-mac")
         _, phone, _ = self.connect()
-        self.assertEqual(phone.events, ["PAIR_REQ", "PAIR_REVEAL", "AUTH"])
+        self.assertEqual(phone.events, ["AUTH", "PAIR_REQ", "PAIR_REVEAL", "AUTH"])
         self.assertEqual(self.auth.store.key_for(PHONE_ID), self.phone_keys[self.auth.store.laptop_id])
 
-    def test_forgotten_on_the_phone_pairs_again(self):
-        self.connect()
+    def test_forgotten_on_the_phone_pairs_again_after_a_click(self):
+        self.connect()  # paired: that closed the window
         self.phone_keys.clear()  # Forget on the phone
-        with self.assertRaises(PA.Refused) as cm:
+        with self.assertRaises(PA.NeedsPairing):
             self.connect()
-        self.assertEqual(cm.exception.reason, "unknown")
+        self.auth.allow_pairing()
         _, phone, _ = self.connect()
-        self.assertEqual(phone.events, ["PAIR_REQ", "PAIR_REVEAL", "AUTH"])
+        self.assertEqual(phone.events, ["AUTH", "PAIR_REQ", "PAIR_REVEAL", "AUTH"])
+
+    def test_no_pairing_without_the_click(self):
+        self.auth.close_window()
+        with self.assertRaises(PA.NeedsPairing) as cm:
+            self.connect()
+        self.assertEqual(cm.exception.phone_id, PHONE_ID)
+        self.assertEqual(cm.exception.args[0], PA.NEEDS_PAIRING)
 
     def test_impostor_phone_is_not_used(self):
         self.connect()
         with self.assertRaises(PA.PairingError):
             self.connect(bad_auth=True)
 
-    def test_declined_waits_before_asking_again(self):
+    def test_declined_needs_a_new_click(self):
         with self.assertRaises(PA.Refused) as cm:
             self.connect(answer="declined")
         self.assertEqual(cm.exception.reason, "declined")
-        with self.assertRaises(PA.WaitBeforePairing):
+        with self.assertRaises(PA.NeedsPairing):
             self.connect()
         self.assertIsNone(self.auth.store.key_for(PHONE_ID))
 

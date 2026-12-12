@@ -48,7 +48,12 @@ Only then does the phone send FORMAT (device and stream details) and video.
 The plan as first written had the phone generate a key and send it to the laptop in PAIR_OK. That leaks
 the key to anyone who can sit between the two, and an app on the phone can: while Iceperch is closed it can
 listen on 7341 itself, take the laptop's connection, and relay it to the real app when that opens. So
-pairing is an authenticated key exchange instead, with a short code the user compares:
+pairing is an authenticated key exchange instead, with a short code the user compares. It starts only
+when the user asks for it on the laptop: a phone the laptop has no key for brings up a notification "Pair
+this iPhone with this computer?" with a Pair button (`iceperch pair` in a terminal does the same, for
+desktops with notifications off, where even critical ones are dropped). The click allows pairing for 5
+minutes, until the phone's answer; until then the laptop sends nothing about pairing, and the phone says
+"Confirm on the computer". So each attempt takes a click on the laptop and a tap on the phone.
 
 1. Laptop → PAIR_REQ with its id, hostname and a **commitment** `SHA256(pub_l ‖ nl)` to its ephemeral
    X25519 public value and a nonce.
@@ -96,13 +101,15 @@ is refused `busy`. Each attempt that got PAIR_KEY and ended before the prompt ma
 Against a go-between this leaves about 7 tries in the 3 minutes a laptop shows its code: odds about 1 in
 140 000 with 6 digits. The phone saves the limit, so relaunching (or crashing) the app does not reset it. An unanswered prompt gives up after 3 minutes. The laptop's
 notification with the code stays on screen until pairing ends (paired, cancelled or timed out) and is then
-closed, so a stale code never sits next to a new one. The laptop waits 30 s before asking a phone again
-after Cancel.
+closed, so a stale code never sits next to a new one. After Cancel (or no answer) pairing needs a new click;
+the laptop asks once per plug-in, not again while the phone stays. The laptop keeps the same limit on
+attempts that end before the phone's answer, so a fake phone cannot make it run attempt after attempt.
 
 ### Failure handling
 
-REFUSED is not authenticated, so the laptop never deletes a key because of one. `unknown` or `bad-mac`
-only switch that phone's next connection to pairing, which needs the user's tap. Only a successful pairing
+REFUSED is not authenticated, so the laptop never deletes a key because of one, and always tries AUTH first.
+After `unknown` or `bad-mac` the phone keeps the connection open and the laptop pairs on it, which needs the
+user's click on the laptop and tap on the phone. Only a successful pairing
 replaces a key.
 
 ### Versions
@@ -180,8 +187,8 @@ unseen and unlimited. Fixed: the attempt limit and 6 digits ("Pairing" and "Rate
 | 1 | High. A relay between the laptop and the real app (see "Pairing") passes AUTH through and then reads and injects the stream in clear: "no encryption on USB" contradicts goals 1 and 3. | Step 3: encrypt everything after AUTH, on every transport. |
 | 2 | High. An id of 32 "characters" made of digits with combining marks passed the check (Swift counted Characters), and `enc` then trapped on its 64 KiB precondition: any peer could crash the app, which also reset the attempt limit. | Fixed: ids and hex checked on UTF-8 bytes (lowercase only, exact length); the limit is saved. |
 | 3 | Medium. One slot: a peer reconnecting at once kept the laptop out indefinitely; a prompting peer held it 180 s; unauthenticated signals made "Update…" messages stick. | Fixed: 4 places in the handshake, first AUTH wins; messages expire after 15 s. |
-| 4 | Medium. No limit on the laptop: a fake phone could make it pair over and over, each with a new code. | Step 2: the laptop pairs only after the user clicks Pair in its notification (or runs `iceperch pair`), within 5 minutes, with the same attempt limit. |
-| 5 | Medium-low. An unauthenticated REFUSED `bad-mac` made the laptop stop using a working key. | Step 2: the laptop always tries AUTH first and keeps its key; after `unknown`/`bad-mac` it pairs on the same connection, only once the user has clicked. |
+| 4 | Medium. No limit on the laptop: a fake phone could make it pair over and over, each with a new code. | Fixed: the laptop pairs only after the user clicks Pair in its notification (or runs `iceperch pair`), within 5 minutes and until the phone's answer, with the same attempt limit. Notifications switched off: `iceperch status` and the phone ("Confirm on the computer") point to `iceperch pair`. |
+| 5 | Medium-low. An unauthenticated REFUSED `bad-mac` made the laptop stop using a working key. | Fixed: the laptop always tries AUTH first and keeps its key; after `unknown`/`bad-mac` the phone keeps the connection open and the laptop pairs on it, only once the user has clicked. |
 | 6 | Low. A prompt could replace a known laptop's key without saying so (ids are not secret). | Fixed: the prompt says "Pair with … again? It replaces the pairing you have now." |
 | 7 | Low. No AUTH deadline after PAIR_OK. | Fixed: 3 s. |
 | 8 | Low. A tap applied to whatever prompt was current. | Fixed: a tap counts only for the prompt it was made on. |

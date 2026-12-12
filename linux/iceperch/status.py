@@ -16,6 +16,7 @@ import socket
 import stat
 import threading
 import time
+from typing import Callable
 
 log = logging.getLogger("iceperch.status")
 
@@ -80,11 +81,14 @@ class RateMeter:
 
 
 class StatusServer(threading.Thread):
-    """Serves the latest snapshot to anyone who connects to the socket (owner only, mode 0600)."""
+    """Serves the latest snapshot to anyone who connects to the socket (owner only, mode 0600). After it, a
+    client may send one command line; the only one is "pair" (`iceperch pair`: allow pairing, as the
+    notification's Pair button does). Anything else is ignored."""
 
-    def __init__(self, path: str, initial: dict) -> None:
+    def __init__(self, path: str, initial: dict, on_command: Callable[[str], None] | None = None) -> None:
         super().__init__(daemon=True, name="status")
         self.path = path
+        self.on_command = on_command
         self._payload = (json.dumps(initial) + "\n").encode()
         self._stopping = threading.Event()
         self._sock = self._bind()
@@ -134,8 +138,12 @@ class StatusServer(threading.Thread):
                 try:
                     conn.settimeout(1.0)
                     conn.sendall(self._payload)
+                    conn.settimeout(0.2)  # `iceperch status` just closes: recv returns at once
+                    command = conn.recv(16)
                 except OSError:
-                    pass
+                    continue
+                if command.strip() == b"pair" and self.on_command is not None:
+                    self.on_command("pair")
 
     def stop(self) -> None:
         self._stopping.set()
@@ -148,10 +156,12 @@ class StatusServer(threading.Thread):
                 pass
 
 
-def read_status(path: str, timeout: float = 3.0) -> dict:
+def read_status(path: str, timeout: float = 3.0, command: str | None = None) -> dict:
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
         s.settimeout(timeout)
         s.connect(path)
+        if command:
+            s.sendall(command.encode() + b"\n")
         data = b""
         while not data.endswith(b"\n"):
             chunk = s.recv(65536)
@@ -177,7 +187,8 @@ def standby_snapshot(*, version: str, started_at: float, reason: str) -> dict:
 
 
 def build_snapshot(*, version: str, started_at: float, output, receiver, meter: RateMeter,
-                   target: str, label: str | None, viewers: list[str] | None = None) -> dict:
+                   target: str, label: str | None, viewers: list[str] | None = None,
+                   notifications: Callable[[], str] | None = None) -> dict:
     """Everything `iceperch status` shows. Called on the main loop."""
     s = receiver.stats
     now = time.monotonic()
@@ -224,6 +235,10 @@ def build_snapshot(*, version: str, started_at: float, output, receiver, meter: 
             "last_error": s.last_error,
             "waiting_reason": s.waiting_reason,
             "pair_code": getattr(s, "pair_code", None),
+            "wants_pairing": bool(getattr(s, "wants_pairing", None)),
+            # Only asked while a phone waits for pairing: can the user see the notification's Pair button?
+            "notifications": (notifications() if notifications and getattr(s, "wants_pairing", None)
+                              else None),
         },
         "stream": {
             "mbps": r("bytes", 8 / 1e6) if s.state == "connected" else None,
@@ -290,6 +305,14 @@ def format_status(st: dict) -> str:
     elif ph["state"] == "pairing" and ph.get("pair_code"):
         lines.append(f"  phone    pairing: the iPhone asks whether to pair with this computer. Tap Pair on it "
                      f"only if it shows code {_spaced(ph['pair_code'])}")
+    elif ph.get("wants_pairing"):
+        lines.append("  phone    an iPhone wants to pair with this computer")
+        lines.append({
+            "off": "           desktop notifications are switched off, so there is no notification: run "
+                   "`iceperch pair` (or turn notifications on and plug the iPhone in again)",
+            "none": "           no desktop notifications here: run `iceperch pair`",
+            "no-buttons": "           this desktop's notifications have no buttons: run `iceperch pair`",
+        }.get(ph.get("notifications") or "", "           click Pair in the notification, or run `iceperch pair`"))
     else:
         why = ph.get("waiting_reason") or (f"last connection ended: {ph['last_error']}" if ph["last_error"]
                                            else "connecting")

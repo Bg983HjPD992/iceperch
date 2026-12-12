@@ -90,6 +90,14 @@ class FormatTest(unittest.TestCase):
         self.assertNotIn("Mbps", text)
         self.assertIn("older than 0.13", text)
 
+    def test_wants_pairing(self):
+        st = self.snapshot(state="waiting", wants_pairing=True, notifications="ok")
+        text = ST.format_status(st)
+        self.assertIn("an iPhone wants to pair with this computer", text)
+        self.assertIn("click Pair in the notification, or run `iceperch pair`", text)
+        st["phone"]["notifications"] = "off"
+        self.assertIn("notifications are switched off", ST.format_status(st))
+
     def test_stats_line(self):
         self.assertEqual(ST.format_stats_line(self.snapshot()),
                          "mode=live link=connected in=29.9fps decoded=29.9fps out=30.0fps 24.5Mbps rtt=1.2ms gated=0")
@@ -169,6 +177,26 @@ class StatusSocketTest(unittest.TestCase):
         finally:
             server.stop()
             server.join(3)
+
+    def test_pair_command(self):
+        """`iceperch pair`: a phone that needs pairing waits for the user; the command allows it, prints the
+        code to compare and the outcome."""
+        port = free_port()
+        self.start_service(port)
+        self.wait_status(lambda s: s["camera"]["mode"] == "placeholder")
+        self.phones.append(FakePhoneProcess(port, "--unpaired", "--pair-delay", "1"))
+        st = self.wait_status(lambda s: s["phone"].get("wants_pairing"))
+        self.assertIn("wants to pair", ST.format_status(st))
+        self.assertIn("iceperch pair", ST.format_status(st))
+        time.sleep(1.0)
+        self.assertNotIn("PAIR prompt", self.phones[0].log_text(), "paired without being asked to")
+        res = iceperch("pair", "--status-socket", self.sock, timeout=20)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        code = self.phones[0].log_text().split("? code ")[1][:7]
+        self.assertIn(f"Code {code}", res.stdout)
+        self.assertIn("Paired", res.stdout)
+        self.assertEqual(self.wait_status(lambda s: s["phone"]["state"] == "connected")["phone"]["wants_pairing"],
+                         False)
 
     def test_not_running(self):
         res = iceperch("status", "--status-socket", self.sock)

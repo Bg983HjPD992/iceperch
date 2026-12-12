@@ -30,6 +30,9 @@ final class StreamServer: @unchecked Sendable {
         case laptopTooOld
         /// The laptop speaks a newer proto than this app: the app needs an update.
         case phoneTooOld
+        /// A laptop keeps connecting and leaving without AUTH or PAIR_REQ: it has no key for this phone and
+        /// waits for its user to allow pairing there (the notification's Pair button, or `iceperch pair`).
+        case confirmOnComputer
     }
 
     /// The pairing prompt: shown while a laptop waits for the user's tap (`answerPrompt`). `id` ties a tap
@@ -112,6 +115,8 @@ final class StreamServer: @unchecked Sendable {
     private var promptTimer: DispatchWorkItem?
     /// Connections a laptop closed before sending anything: a proto 1 laptop refusing our HELLO.
     private var silentCloses: [Date] = []
+    /// Connections a laptop answered and closed without AUTH success or PAIR_REQ: it waits for its user.
+    private var unpairedCloses: [Date] = []
     private var mismatch: State?
     private var mismatchSeen = Date.distantPast
     private var state: State = .stopped {
@@ -138,6 +143,7 @@ final class StreamServer: @unchecked Sendable {
             self.setHasClient(false)
             self.closePrompt()
             self.silentCloses = []
+            self.unpairedCloses = []
             self.mismatch = nil
             self.state = .stopped
         }
@@ -360,6 +366,7 @@ final class StreamServer: @unchecked Sendable {
         which.authenticated = true
         for other in pending { other.close("another laptop authenticated") }
         silentCloses = []
+        unpairedCloses = []
         mismatch = nil
         // PROTOCOL.md proto 2: FORMAT right after AUTH_OK carries what HELLO did in proto 1.
         which.send(Encode.json(.format, formatInfo()))
@@ -395,6 +402,10 @@ final class StreamServer: @unchecked Sendable {
             let now = Date()
             silentCloses = silentCloses.filter { now.timeIntervalSince($0) < 10 } + [now]
             if silentCloses.count >= 2 { sawMismatch(.laptopTooOld) }
+        } else if !which.handshake.isPairing {
+            let now = Date()
+            unpairedCloses = unpairedCloses.filter { now.timeIntervalSince($0) < 10 } + [now]
+            if unpairedCloses.count >= 2 { sawMismatch(.confirmOnComputer) }
         }
         if client == nil { state = idleState }
     }

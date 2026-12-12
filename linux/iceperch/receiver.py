@@ -28,6 +28,7 @@ PING_INTERVAL_S = 1.0     # laptop -> phone PING, for round-trip time (PROTOCOL.
 CONNECT_TIMEOUT_S = 1.0
 BACKOFF_S = (0.25, 0.5, 1.0)  # capped at 1 s so video is back within the 3 s milestone target
 MISMATCH_BACKOFF_S = 5.0  # the phone or this laptop needs an update: no point retrying every second
+UNPAIRED_RETRY_S = 2.0  # a phone waiting for the user to allow pairing: look again this often (a click wakes it)
 RECV_SIZE = 256 * 1024
 RECV_TIMEOUT_S = 0.1      # loop period while nothing arrives (paused): how soon a RESUME goes out
 
@@ -50,6 +51,8 @@ class Stats:
     pauses: int = 0
     resume_ms: float | None = None  # last: camera opened -> first keyframe from the phone
     pair_code: str | None = None   # pairing: the code the phone's prompt should show, while it waits for a tap
+    # A phone that needs pairing, waiting for the user to allow it here (PA.NeedsPairing); None otherwise.
+    wants_pairing: str | None = None
     phone_id: str | None = None    # the connected phone's pairing id
 
 
@@ -144,10 +147,19 @@ class Receiver(threading.Thread):
         self.viewers = viewers or Viewers()  # default: no device to watch, never pause
         self.stats = Stats()
         self._stopping = threading.Event()
+        self._wake = threading.Event()
         self._sock: socket.socket | None = None
+
+    def allow_pairing(self) -> None:
+        """The user clicked Pair in the notification (or ran `iceperch pair`): pair with the phone that is
+        waiting, now, instead of at the next retry."""
+        self.auth.allow_pairing()
+        log.info("pairing allowed for %.0f s", PA.PAIR_WINDOW_S)
+        self._wake.set()
 
     def stop(self) -> None:
         self._stopping.set()
+        self._wake.set()
         sock = self._sock
         if sock is not None:
             try:
@@ -169,6 +181,7 @@ class Receiver(threading.Thread):
             try:
                 sock = self.connector.open()
             except NoPhone as e:
+                self.stats.wants_pairing = None
                 if str(e) != self.stats.waiting_reason:
                     log.info("waiting for phone via %s: %s", self.connector.describe(), e)
                     self.stats.waiting_reason = str(e)
@@ -182,7 +195,7 @@ class Receiver(threading.Thread):
                 self.stats.waiting_reason = ""
             try:
                 self._session(sock)
-            except (PA.NeedsUpdate, PA.Refused, PA.WaitBeforePairing) as e:
+            except (PA.NeedsUpdate, PA.Refused, PA.WaitBeforePairing, PA.NeedsPairing) as e:
                 # Not a broken link: something the user can act on. Shown by `iceperch status` until it
                 # changes; logged once.
                 if str(e) != self.stats.waiting_reason:
@@ -190,8 +203,11 @@ class Receiver(threading.Thread):
                 self.stats.waiting_reason = str(e)
                 self.stats.last_error = str(e)
                 sticky = True
+                self.stats.wants_pairing = e.phone_id if isinstance(e, PA.NeedsPairing) else None
                 if isinstance(e, PA.NeedsUpdate):
                     pause_s = MISMATCH_BACKOFF_S
+                elif isinstance(e, PA.NeedsPairing):
+                    pause_s = UNPAIRED_RETRY_S
                 elif isinstance(e, (PA.Refused, PA.WaitBeforePairing)) and e.retry_s:
                     pause_s = min(max(e.retry_s, BACKOFF_S[0]), 5.0)
             except (OSError, P.ProtocolError, TimeoutError) as e:
@@ -213,7 +229,8 @@ class Receiver(threading.Thread):
                 self.stats.pair_code = None
                 self.stats.phone_id = None
             if not self._stopping.is_set():
-                self._stopping.wait(pause_s)
+                if self._wake.wait(pause_s):  # pairing just allowed: try again at once
+                    self._wake.clear()
 
     def _session(self, sock: socket.socket) -> None:
         self._sock = sock
@@ -227,6 +244,7 @@ class Receiver(threading.Thread):
         phone_id, hello = self.auth.handshake(sock, reader, stopping=self._stopping, on_code=self._on_code)
         sock.settimeout(RECV_TIMEOUT_S)
         self.stats.waiting_reason = ""
+        self.stats.wants_pairing = None
         self.stats.phone_id = phone_id
         log.info("connected to %s (%s, app %s): %s %sx%s@%s", hello.get("device"), hello.get("camera"),
                  hello.get("app"), hello.get("codec"), hello.get("width"), hello.get("height"), hello.get("fps"))

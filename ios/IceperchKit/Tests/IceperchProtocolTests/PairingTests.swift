@@ -141,11 +141,28 @@ enum Vectors {
         #expect(stored.authenticatedLaptop == Vectors.laptopID)
     }
 
-    @Test func unknownLaptopAndWrongKeyAreRefused() throws {
-        #expect(refusal(try handshake().handle(auth, pairWait: { 0 })) == "unknown")
+    /// REFUSED sent without closing (the first failed AUTH on a connection).
+    func openRefusal(_ actions: [PhoneHandshake.Action]) -> String? {
+        guard case .send(let data)? = actions.first, actions.count == 1 else { return nil }
+        var reader = MessageReader()
+        reader.feed(data)
+        guard let m = try? reader.next(), m.knownType == .refused else { return nil }
+        return try? Decode.object(m.payload)["reason"] as? String
+    }
+
+    @Test func unknownLaptopAndWrongKeyAreRefusedButMayPairOnTheSameConnection() throws {
+        let unknown = handshake()
+        #expect(openRefusal(try unknown.handle(auth, pairWait: { 0 })) == "unknown")
         let wrong = handshake(keys: [Vectors.laptopID: Data(repeating: 7, count: 32)])
-        #expect(refusal(try wrong.handle(auth, pairWait: { 0 })) == "bad-mac")
+        #expect(openRefusal(try wrong.handle(auth, pairWait: { 0 })) == "bad-mac")
         #expect(wrong.authenticatedLaptop == nil)
+        // Still open: the laptop pairs on it.
+        _ = try wrong.handle(pairRequest, pairWait: { 0 })
+        #expect(try wrong.handle(reveal, pairWait: { 0 }).count == 1)
+        // A second failed AUTH on one connection closes it.
+        let twice = handshake()
+        _ = try twice.handle(auth, pairWait: { 0 })
+        #expect(refusal(try twice.handle(auth, pairWait: { 0 })) == "unknown")
     }
 
     @Test func busyWhilePromptNotAllowed() throws {

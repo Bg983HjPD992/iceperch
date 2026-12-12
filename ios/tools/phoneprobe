@@ -308,6 +308,7 @@ def authenticate(args, sock: socket.socket, reader: P.MessageReader) -> dict:
         for phone_id in list(store.phones()):
             store.add(phone_id, bytes(32))
     auth = PA.LaptopAuth(store, name="phoneprobe")
+    auth.allow_pairing()  # running phoneprobe is the click
 
     def on_code(code):
         if code:

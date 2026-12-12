@@ -57,7 +57,7 @@ do not break older peers.
 | 0x33 | PAIR_OK     | phone → laptop  | JSON `{mac}`: the user tapped Pair; proves the phone derived the same key. |
 | 0x34 | AUTH        | laptop → phone  | JSON `{proto, id, nonce, mac}`: proof that the laptop holds the key. |
 | 0x35 | AUTH_OK     | phone → laptop  | JSON `{mac}`: the phone's proof; FORMAT follows. |
-| 0x36 | REFUSED     | phone → laptop  | JSON `{reason, retry_s?}`; the phone closes after sending it. |
+| 0x36 | REFUSED     | phone → laptop  | JSON `{reason, retry_s?}`; the phone closes after sending it, except after a first failed AUTH (see "Every connection"). |
 
 ### HELLO JSON (proto 2)
 
@@ -150,7 +150,9 @@ Ids are 16 random bytes (32 hex digits); nonces 32 random bytes. SHA-256, HMAC-S
 3. Laptop with a key for `phone_id` → AUTH `{proto: 2, id: laptop_id, nonce: nl, mac}` with a fresh `nl` and
    `mac = HMAC(key, "iceperch-auth-laptop" ‖ enc(phone_id) ‖ enc(laptop_id) ‖ enc(np) ‖ enc(nl))`.
    Without one → pairing (below), then AUTH on the same connection.
-4. Phone: no key for `laptop_id` → REFUSED `unknown`; wrong `mac` → REFUSED `bad-mac`; then it closes.
+4. Phone: no key for `laptop_id` → REFUSED `unknown`; wrong `mac` → REFUSED `bad-mac`. After the first
+   such REFUSED on a connection the phone keeps it open, so the laptop can pair on it; a second failed
+   AUTH, or one after pairing, closes it.
    Otherwise AUTH_OK `{mac}` with label `"iceperch-auth-phone"` instead (same fields), then FORMAT, then the
    connection carries on as in proto 1 (KEYFRAME_REQ, CLIENT, PAUSE/RESUME, FRAMEs).
 5. Laptop: a wrong AUTH_OK `mac` means the peer is not the paired phone: close, use nothing from it.
@@ -162,8 +164,14 @@ the pairing prompt (a valid PAIR_REVEAL) within 3 s is closed, and so is one tha
 
 ### Pairing
 
-On a connection whose HELLO names a phone the laptop has no key for (or one that answered REFUSED
-`unknown`/`bad-mac` earlier, see below):
+On a connection whose HELLO names a phone the laptop has no key for, or after the phone answered its AUTH
+with REFUSED `unknown`/`bad-mac`, the laptop pairs, but only once its user has allowed it: a click on Pair
+in the notification "Pair this iPhone with this computer?" (or `iceperch pair` in a terminal) allows
+pairing for 5 minutes, and the phone's first answer (Pair, Cancel or the prompt timing out) ends that.
+Until then the laptop closes the connection after its PING (or after the REFUSED) and tries again every 2 s,
+so a fake phone cannot make it pair over and over. A phone that sees the laptop answer and close twice
+within 10 s without pairing or AUTH success shows "Confirm on the computer". The laptop also keeps its own
+limit: attempts that end before the phone's answer wait 3 s, 6, 12, ... up to 300 s, as on the phone.
 
 1. Laptop: new X25519 key pair (`priv_l`, `pub_l`), fresh nonce `nl`. → PAIR_REQ `{proto: 2, id: laptop_id,
    name, commit}` with `name` = its hostname (≤ 255 UTF-8 bytes) and
@@ -205,14 +213,15 @@ after 10 minutes without one. A real laptop reveals at once and never meets this
 | reason     | when | the laptop then |
 |------------|------|-----------------|
 | `busy`     | a prompt is up or just ended, or the wait after aborted attempts (step 2 above) | retries after `retry_s`, or after 5 s if that is sooner |
-| `declined` | Cancel on the phone | waits 30 s before asking that phone again |
-| `timeout`  | nobody answered in 3 minutes | asks again on the next connection |
-| `unknown`  | AUTH from a laptop the phone has no key for (e.g. Forget on the phone) | pairs on the next connection; keeps its old key until a new pairing replaces it |
+| `declined` | Cancel on the phone | pairs again only after a new click |
+| `timeout`  | nobody answered in 3 minutes | as `declined` |
+| `unknown`  | AUTH from a laptop the phone has no key for (e.g. Forget on the phone) | pairs on the same connection if its user has allowed pairing, otherwise asks the user; keeps its old key until a new pairing replaces it |
 | `bad-mac`  | AUTH with the wrong key | as `unknown` |
 | `proto`    | PAIR_REQ/AUTH with a `proto` the phone doesn't speak | shows "update Iceperch on this computer" |
 
-The laptop never deletes a key because of a REFUSED: REFUSED is not authenticated, so it only switches the
-next connection to pairing, which needs a tap on the phone.
+The laptop never deletes a key because of a REFUSED: REFUSED is not authenticated, so it only leads to
+pairing, which needs a click on the laptop and a tap on the phone. The laptop tries AUTH first on every
+connection where it has a key.
 
 ### Old and new
 

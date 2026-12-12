@@ -332,7 +332,8 @@ final class AppModel {
             UserDefaults.standard.set(true, forKey: Self.everConnectedKey)
             UIDevice.current.isBatteryMonitoringEnabled = false
         }
-        needsUpdate = state == .laptopTooOld || state == .phoneTooOld
+        // Not first-run setup any more: the computer is there, it needs an update or the user's click.
+        needsUpdate = state == .laptopTooOld || state == .phoneTooOld || state == .confirmOnComputer
         guard !cameraDenied else { return }
         switch state {
         case .stopped, .waiting:
@@ -351,6 +352,9 @@ final class AppModel {
         case .phoneTooOld:
             status = "Update this app"
             detail = "the computer's Iceperch is newer · App Store"
+        case .confirmOnComputer:
+            status = "Confirm on the computer"
+            detail = "click Pair in its notification · nothing there? ⋯ → Help"
         }
     }
 

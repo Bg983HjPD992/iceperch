@@ -35,6 +35,11 @@ class FakePhoneProcess:
 
     def __init__(self, port: int, *args: str) -> None:
         self.port = port
+        # Tests that are not about pairing get a phone already paired with the test laptop
+        # (ICEPERCH_CONFIG_DIR, see tests/__init__.py), as a user who paired once has.
+        if "--state" not in args and "--proto1" not in args and "--unpaired" not in args:
+            args = (*args, "--paired-with", os.environ["ICEPERCH_CONFIG_DIR"])
+        args = tuple(a for a in args if a != "--unpaired")
         self.log = tempfile.NamedTemporaryFile(prefix="fakephone-", suffix=".log", delete=False)
         self.proc = subprocess.Popen(
             [sys.executable, FAKEPHONE, "--listen", f"127.0.0.1:{port}", *args],
@@ -55,6 +60,9 @@ class FakePhoneProcess:
         if self.proc.poll() is None:
             self.proc.send_signal(signal.SIGKILL)
         self.proc.wait(5)
+        # Close our ends, or a long run leaks two fds per phone and hits the 1024 limit.
+        self.proc.stdout.close()
+        self.log.close()
         return t
 
     def log_text(self) -> str:

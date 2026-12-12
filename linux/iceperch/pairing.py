@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import math
 import os
 import re
@@ -25,11 +26,14 @@ import secrets
 import socket
 import struct
 import tempfile
+import threading
 import time
 import unicodedata
 from typing import Callable
 
 from . import protocol as P
+
+log = logging.getLogger("iceperch.pairing")
 
 NONCE_LEN = 32
 KEY_LEN = 32
@@ -42,7 +46,7 @@ _HEX_RE = re.compile(r"[0-9a-f]*")
 
 HANDSHAKE_STEP_S = 2.0   # each answer in the handshake must come within this
 PAIR_WAIT_S = 185.0      # for the user to compare codes and tap Pair (the phone gives up after 180 s)
-DECLINED_BACKOFF_S = 30.0  # after Cancel on the phone, don't ask that phone again for this long
+PAIR_WINDOW_S = 300.0    # pairing is allowed this long after the user clicks Pair (or runs `iceperch pair`)
 
 
 class PairingError(P.ProtocolError):
@@ -66,19 +70,30 @@ class Refused(PairingError):
 
 
 class WaitBeforePairing(PairingError):
-    """The phone declined recently; asking again now would just put the prompt back."""
+    """Pairing attempts with this laptop ended early several times (the laptop's own attempt limit)."""
 
     def __init__(self, message: str, retry_s: float) -> None:
         super().__init__(message)
         self.retry_s = retry_s
 
 
+class NeedsPairing(PairingError):
+    """A phone this laptop has no working key for: pairing waits for the user to allow it here (the
+    notification's Pair button, or `iceperch pair`). The laptop never starts pairing on its own."""
+
+    def __init__(self, phone_id: str) -> None:
+        super().__init__(NEEDS_PAIRING)
+        self.phone_id = phone_id
+
+
+NEEDS_PAIRING = ("an iPhone wants to pair with this computer: click Pair in the notification, "
+                 "or run `iceperch pair`")
 REFUSED_TEXT = {
     "busy": "the iPhone is already showing a pairing prompt; trying again shortly",
     "declined": "pairing was cancelled on the iPhone",
     "timeout": "nobody tapped Pair on the iPhone in time",
-    "unknown": "the iPhone doesn't know this computer (it was forgotten there): pairing again",
-    "bad-mac": "the iPhone's key for this computer doesn't match: pairing again",
+    "unknown": "the iPhone doesn't know this computer (it was forgotten there)",
+    "bad-mac": "the iPhone's key for this computer doesn't match",
     "proto": "the Iceperch app on the iPhone is newer than this computer's Iceperch: update it (iceperch.com/linux)",
 }
 PHONE_TOO_OLD = "the Iceperch app on the iPhone is too old for this computer: update it from the App Store"
@@ -345,16 +360,35 @@ def _json(msg: P.Message) -> dict:
 
 
 class LaptopAuth:
-    """Runs the laptop's side of PROTOCOL.md's handshake on a fresh connection: HELLO, pairing if this phone
-    has no key here, AUTH, AUTH_OK, FORMAT. Keeps what must outlive one connection (the store, phones that
-    need pairing again, Cancel backoff)."""
+    """Runs the laptop's side of PROTOCOL.md's handshake on a fresh connection: HELLO, AUTH with the key
+    this laptop has for the phone (if any), pairing if it has none or the phone refused it, then AUTH,
+    AUTH_OK, FORMAT.
 
-    def __init__(self, store: KeyStore, name: str | None = None, allow_pairing: bool = True) -> None:
+    Pairing only happens inside the window the user opens on the laptop (`allow_pairing`: the notification's
+    Pair button or `iceperch pair`), and the window closes at the first answer on the phone (Pair, Cancel or
+    the prompt timing out). Without it, a phone that needs pairing raises NeedsPairing and nothing is sent:
+    a fake phone can't make the laptop pair over and over (review 2026-12-11). Attempts that end before the
+    phone answers count against the laptop's own PairingLimiter. A REFUSED never deletes a key: it is not
+    authenticated; only a new pairing replaces one."""
+
+    def __init__(self, store: KeyStore, name: str | None = None) -> None:
         self.store = store
         self.name = name or laptop_name()
-        self.allow_pairing = allow_pairing
-        self.repair: set[str] = set()                # the phone said it doesn't know our key
-        self.declined_until: dict[str, float] = {}
+        self.window_until = float("-inf")
+        self.limiter = PairingLimiter()
+        self._lock = threading.Lock()
+
+    def allow_pairing(self, seconds: float = PAIR_WINDOW_S) -> None:
+        with self._lock:
+            self.window_until = time.monotonic() + seconds
+
+    def pairing_allowed(self) -> bool:
+        with self._lock:
+            return time.monotonic() < self.window_until
+
+    def close_window(self) -> None:
+        with self._lock:
+            self.window_until = float("-inf")
 
     def handshake(self, sock: socket.socket, reader: P.MessageReader, *, stopping=None,
                   on_code: Callable[[str | None], None] = lambda code: None) -> tuple[str, dict]:
@@ -374,55 +408,69 @@ class LaptopAuth:
         io.sock.sendall(P.pack_ping())
         io.next_ping = time.monotonic() + 1.0
 
-        key = None if phone_id in self.repair else self.store.key_for(phone_id)
-        if key is None:
-            key = self._pair(io, phone_id, phone_nonce, on_code)
+        key = self.store.key_for(phone_id)
+        if key is not None:
+            try:
+                return phone_id, self._auth(io, phone_id, phone_nonce, key)
+            except Refused as e:
+                if e.reason not in ("unknown", "bad-mac"):
+                    raise
+                # The phone keeps the connection open after these, for pairing on it (PROTOCOL.md).
+                log.info("the iPhone refused this computer's key (%s); it needs pairing again", e.reason)
+        key = self._pair(io, phone_id, phone_nonce, on_code)
+        return phone_id, self._auth(io, phone_id, phone_nonce, key)
 
+    def _auth(self, io: MessageIO, phone_id: str, phone_nonce: bytes, key: bytes) -> dict:
         laptop_id = self.store.laptop_id
         nonce = new_nonce()
         io.send_json(P.MsgType.AUTH, {
             "proto": P.PROTO_VERSION, "id": laptop_id, "nonce": nonce.hex(),
             "mac": auth_mac(key, "laptop", phone_id=phone_id, laptop_id=laptop_id, phone_nonce=phone_nonce,
                             laptop_nonce=nonce).hex()})
-        try:
-            ok = _json(io.expect((P.MsgType.AUTH_OK,), HANDSHAKE_STEP_S))
-        except Refused as e:
-            if e.reason in ("unknown", "bad-mac"):
-                self.repair.add(phone_id)  # the key stays until a new pairing replaces it
-            raise
+        ok = _json(io.expect((P.MsgType.AUTH_OK,), HANDSHAKE_STEP_S))
         mac = from_hex(ok.get("mac"), 32, "mac")
         want = auth_mac(key, "phone", phone_id=phone_id, laptop_id=laptop_id, phone_nonce=phone_nonce,
                         laptop_nonce=nonce)
         if not macs_equal(mac, want):
             raise PairingError("the phone could not prove it holds this computer's key: not using it")
         fmt = P.parse_json(io.expect((P.MsgType.FORMAT,), HANDSHAKE_STEP_S).payload)
-        reader.max_payload = P.MAX_PAYLOAD
+        io.reader.max_payload = P.MAX_PAYLOAD
         if isinstance(fmt.get("device"), str):
             self.store.note_device(phone_id, fmt["device"])
-        return phone_id, fmt
+        return fmt
 
     def _pair(self, io: MessageIO, phone_id: str, phone_nonce: bytes, on_code) -> bytes:
-        if not self.allow_pairing:
-            raise PairingError("this iPhone is not paired with this computer")
-        left = self.declined_until.get(phone_id, 0) - time.monotonic()
-        if left > 0:
-            raise WaitBeforePairing(f"pairing was cancelled on the iPhone; asking again in {left:.0f} s", left)
+        if not self.pairing_allowed():
+            raise NeedsPairing(phone_id)
+        wait = self.limiter.wait(time.monotonic())
+        if wait > 0:
+            raise WaitBeforePairing(f"pairing attempts with the iPhone keep ending early; trying again in "
+                                    f"{wait:.0f} s", wait)
         pairing = LaptopPairing(laptop_id=self.store.laptop_id, name=self.name, phone_id=phone_id,
                                 phone_nonce=phone_nonce)
         io.send_json(P.MsgType.PAIR_REQ, pairing.request())
+        answered = False
         try:
             io.send_json(P.MsgType.PAIR_REVEAL, pairing.reveal(_json(io.expect((P.MsgType.PAIR_KEY,),
                                                                                   HANDSHAKE_STEP_S))))
             on_code(pairing.code)
             key = pairing.confirm(_json(io.expect((P.MsgType.PAIR_OK,), PAIR_WAIT_S)))
+            answered = True
         except Refused as e:
-            if e.reason == "declined":
-                self.declined_until[phone_id] = time.monotonic() + DECLINED_BACKOFF_S
+            # Cancel or the prompt timing out are the user's answer: the window closes, a new click is
+            # needed. "busy" is the phone's own limit, not an attempt of ours.
+            answered = e.reason in ("declined", "timeout")
+            if e.reason != "busy" and not answered:
+                self.limiter.aborted(time.monotonic())
+            raise
+        except BaseException:
+            self.limiter.aborted(time.monotonic())  # ended before the phone answered (closed, timed out, bad)
             raise
         finally:
             on_code(None)
+            if answered:
+                self.close_window()
         self.store.add(phone_id, key)
-        self.repair.discard(phone_id)
         return key
 
 
@@ -479,9 +527,24 @@ class KeyStore:
     def __init__(self, directory: str | None = None) -> None:
         self.directory = directory or config_dir()
         self.path = os.path.join(self.directory, self.FILE)
+        self._stamp = None
         self._data = self._load()
 
+    def _stamp_now(self):
+        try:
+            st = os.stat(self.path)
+        except OSError:
+            return None
+        return (st.st_ino, st.st_mtime_ns, st.st_size)
+
+    def _refresh(self) -> None:
+        """Re-read the file if something else wrote it (another KeyStore on the same file: `iceperch pair`
+        in another process, the tests' helper), so a key added there is seen here and an id isn't made twice."""
+        if self._stamp_now() != self._stamp:
+            self._data = self._load()
+
     def _load(self) -> dict:
+        self._stamp = self._stamp_now()
         try:
             with open(self.path) as f:
                 data = json.load(f)
@@ -505,12 +568,14 @@ class KeyStore:
 
     @property
     def laptop_id(self) -> str:
+        self._refresh()
         if self._data["laptop_id"] is None:
             self._data["laptop_id"] = new_id()
             self._save()
         return self._data["laptop_id"]
 
     def key_for(self, phone_id: str) -> bytes | None:
+        self._refresh()
         entry = self._data["phones"].get(phone_id)
         if not isinstance(entry, dict):
             return None
@@ -525,7 +590,7 @@ class KeyStore:
                 if isinstance(e, dict)}
 
     def add(self, phone_id: str, key: bytes) -> None:
-        _ = self.laptop_id
+        _ = self.laptop_id  # also refreshes
         self._data["phones"][phone_id] = {"key": key.hex(), "paired": int(time.time())}
         self._save()
 
@@ -536,6 +601,7 @@ class KeyStore:
             self._save()
 
     def forget(self, phone_id: str) -> None:
+        self._refresh()
         if self._data["phones"].pop(phone_id, None) is not None:
             self._save()
 

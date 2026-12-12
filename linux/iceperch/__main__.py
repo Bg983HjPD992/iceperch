@@ -64,9 +64,18 @@ def cmd_run(args: argparse.Namespace) -> int:
         label = dict(list_loopback_devices()).get(device)
         warn_old_loopback()
 
+    def allow_pairing(command: str = "pair") -> None:
+        """The notification's Pair button, or `iceperch pair` (any thread)."""
+        r = receiver
+        if r is None:
+            log.info("pairing asked for, but this service is standing by")
+            return
+        r.allow_pairing()
+
     # Claim the status socket first: if another iceperch answers on it, it owns the camera; don't fight it.
     try:
-        server = ST.StatusServer(args.status_socket, {"version": __version__, "starting": True})
+        server = ST.StatusServer(args.status_socket, {"version": __version__, "starting": True},
+                                 on_command=allow_pairing)
     except ST.AlreadyRunning as e:
         log.error("%s", e)
         return 3
@@ -84,7 +93,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     seat = SeatWatcher(state_file=args.seat_file)
     output = receiver = viewers = None
-    notifier = NT.Notifier(enabled=not args.no_notify)
+    notifier = NT.Notifier(enabled=not args.no_notify, on_pair=allow_pairing)
     policy = NT.NotificationPolicy()
 
     def acquire() -> bool:
@@ -152,11 +161,13 @@ def cmd_run(args: argparse.Namespace) -> int:
             server.publish(ST.standby_snapshot(version=__version__, started_at=started_at, reason=reason))
             return GLib.SOURCE_CONTINUE
         snap = ST.build_snapshot(version=__version__, started_at=started_at, output=output, receiver=receiver,
-                                 meter=meter, viewers=viewers.names(), target=receiver.connector.describe(), label=label)
+                                 meter=meter, viewers=viewers.names(), target=receiver.connector.describe(), label=label,
+                                 notifications=notifier.pairing_availability)
         server.publish(snap)
         st = receiver.stats
         for note in policy.update(time.monotonic(), state=st.state, waiting_reason=st.waiting_reason,
-                                  plug=plug_id(), info=st.phone, pair_code=st.pair_code):
+                                  plug=plug_id(), info=st.phone, pair_code=st.pair_code,
+                                  wants_pairing=bool(st.wants_pairing)):
             notifier.send(note)
         ticks += 1
         if args.stats and ticks % args.stats == 0:
@@ -197,6 +208,53 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_pair(args: argparse.Namespace) -> int:
+    """Allow pairing for 5 minutes, as the notification's Pair button does, and follow it in the terminal:
+    the code to compare, then the outcome. For desktops where the notification can't be seen."""
+    try:
+        st = ST.read_status(args.status_socket, command="pair")
+    except (FileNotFoundError, ConnectionRefusedError):
+        print(f"Iceperch is not running (nothing answers on {args.status_socket}).", file=sys.stderr)
+        return 3
+    except (OSError, ValueError) as e:
+        print(f"Iceperch did not answer properly on {args.status_socket}: {e}", file=sys.stderr)
+        return 4
+    if st.get("standby"):
+        print(f"This user's Iceperch is standing by ({st['standby']}): pair from the active session.")
+        return 1
+    print("Pairing allowed for 5 minutes. Open Iceperch on the iPhone, with the cable in.")
+    code_seen = None
+    last_reason = None
+    deadline = time.monotonic() + 300
+    try:
+        while time.monotonic() < deadline:
+            ph = st.get("phone") or {}
+            code = ph.get("pair_code")
+            if code and code != code_seen:
+                code_seen = code
+                print(f"Code {code[:3]} {code[3:]}: tap Pair on the iPhone only if it shows the same code.")
+            if ph.get("state") == "connected":
+                print("Paired: the camera is on." if code_seen else "This iPhone is already paired and connected.")
+                return 0
+            reason = ph.get("waiting_reason") or ""
+            if reason != last_reason and reason and not code:
+                last_reason = reason
+                if code_seen and ("cancelled" in reason or "in time" in reason):
+                    print(f"Not paired: {reason}.")
+                    return 1
+                if "wants to pair" not in reason:
+                    print(f"Waiting: {reason}")
+            time.sleep(0.5)
+            st = ST.read_status(args.status_socket)
+    except KeyboardInterrupt:
+        return 130
+    except (OSError, ValueError) as e:
+        print(f"Lost Iceperch's status: {e}", file=sys.stderr)
+        return 4
+    print("Not paired within 5 minutes. Run `iceperch pair` again to try once more.")
+    return 1
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     from . import doctor
 
@@ -223,17 +281,21 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("-v", "--verbose", action="store_true")
     status = sub.add_parser("status", help="show what the running service is doing")
     status.add_argument("--json", action="store_true", help="print the raw snapshot")
+    pair = sub.add_parser("pair", help="allow an iPhone to pair with this computer (as the notification's "
+                                       "Pair button does) and show its code")
     doctor = sub.add_parser("doctor", help="check every link from the kernel module to the phone, and say "
                                            "what to fix (safe to paste into a bug report)")
     doctor.add_argument("--device", help="check this v4l2loopback device (default: the one labelled "
                                          "'iPhone Camera')")
     doctor.add_argument("--usbmux-socket", default="/var/run/usbmuxd", metavar="PATH", help=argparse.SUPPRESS)
-    for p in (run, status, doctor):
+    for p in (run, status, pair, doctor):
         p.add_argument("--status-socket", default=ST.default_socket_path(), metavar="PATH",
                        help="status socket (default: %(default)s)")
     args = ap.parse_args(argv)
     if args.cmd == "status":
         return cmd_status(args)
+    if args.cmd == "pair":
+        return cmd_pair(args)
     if args.cmd == "doctor":
         return cmd_doctor(args)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,

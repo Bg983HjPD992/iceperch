@@ -90,6 +90,7 @@ class Client:
         self.pairing: PA.PhonePairing | None = None
         self.prompt_timer: threading.Timer | None = None
         self.answered = False  # the prompt was answered (Pair/Cancel/timeout)
+        self.failed_auth = False
         self.msg_reader: P.MessageReader | None = None
 
     @property
@@ -121,6 +122,15 @@ class Client:
         with self.cond:
             self.cond.notify()
 
+    def auth_failed(self, reason: str) -> None:
+        """Like the app: the first failed AUTH is refused and the connection stays open for pairing on it;
+        a second one, or one after pairing, closes it."""
+        if self.failed_auth or self.pairing is not None:
+            return self.refuse(reason)
+        self.failed_auth = True
+        log.info("REFUSED %s (connection kept for pairing)", reason)
+        self.send_control(P.pack_json(P.MsgType.REFUSED, {"reason": reason}))
+
     def _handshake(self, msg: P.Message) -> None:
         if msg.type == P.MsgType.AUTH:
             info = P.parse_json(msg.payload)
@@ -129,12 +139,12 @@ class Client:
             laptop_id = PA.check_id(info.get("id"))
             key = self.phone.state.key_for(laptop_id)
             if key is None:
-                return self.refuse("unknown")
+                return self.auth_failed("unknown")
             nonce = PA.from_hex(info.get("nonce"), PA.NONCE_LEN, "nonce")
             ids = dict(phone_id=self.phone.state.phone_id, laptop_id=laptop_id, phone_nonce=self.nonce,
                        laptop_nonce=nonce)
             if not PA.macs_equal(PA.from_hex(info.get("mac"), 32, "mac"), PA.auth_mac(key, "laptop", **ids)):
-                return self.refuse("bad-mac")
+                return self.auth_failed("bad-mac")
             mac = PA.auth_mac(key, "phone", **ids)
             if self.phone.args.bad_auth:
                 mac = bytes(32)
@@ -327,6 +337,8 @@ class FakePhone:
         self.last_caps: tuple[int, int] | None = None
         self.loop = GLib.MainLoop()
         self.state = PhoneState(args.state)
+        if args.paired_with:
+            self.state.pre_pair(args.paired_with)
         self.prompt_open = False
         self.limiter = PA.PairingLimiter()
 
@@ -559,6 +571,16 @@ class PhoneState:
         self.laptops: dict = data.get("laptops") or {}
         self._save()
 
+    def pre_pair(self, laptop_dir: str) -> None:
+        """Tests: start already paired with the laptop whose keys are in laptop_dir (a KeyStore directory),
+        as if the user had paired once, so tests that are not about pairing need no click."""
+        store = PA.KeyStore(laptop_dir)
+        key = store.key_for(self.phone_id)
+        if key is None:
+            key = os.urandom(PA.KEY_LEN)
+            store.add(self.phone_id, key)
+        self.add(store.laptop_id, key, "test laptop")
+
     def key_for(self, laptop_id: str) -> bytes | None:
         entry = self.laptops.get(laptop_id)
         return bytes.fromhex(entry["key"]) if entry else None
@@ -608,6 +630,8 @@ def main() -> int:
                     help="an unanswered prompt gives up after S seconds (default 180)")
     ap.add_argument("--state", metavar="FILE", help="keep the phone id and laptop keys here (JSON)")
     ap.add_argument("--bad-auth", action="store_true", help="answer AUTH with a wrong AUTH_OK")
+    ap.add_argument("--paired-with", metavar="DIR", help="start paired with the laptop whose pairing.json "
+                                                          "is in DIR (tests)")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,

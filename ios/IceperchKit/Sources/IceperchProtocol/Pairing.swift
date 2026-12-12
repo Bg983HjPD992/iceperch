@@ -186,6 +186,7 @@ public final class PhoneHandshake {
     private var key: Data?
     private var transcript: Data?
     private var answered = false
+    private var failedAuth = false
 
     /// `keyFor`: the key stored for a laptop id, if paired.
     public init(phoneID: String, nonce: Data = PairingCrypto.randomBytes(PairingCrypto.nonceLength),
@@ -274,14 +275,24 @@ public final class PhoneHandshake {
         let laptopID = try Self.id(body["id"])
         let laptopNonce = try Self.bytes(body["nonce"], PairingCrypto.nonceLength, "nonce")
         let mac = try Self.bytes(body["mac"], 32, "mac")
-        guard let key = keyFor(laptopID) else { return [refuse(.unknown)] }
+        guard let key = keyFor(laptopID) else { return authFailed(.unknown) }
         let want = PairingCrypto.authMac(key: key, role: "laptop", phoneID: phoneID, laptopID: laptopID,
                                          phoneNonce: nonce, laptopNonce: laptopNonce)
-        guard PairingCrypto.equal(mac, want) else { return [refuse(.badMac)] }
+        guard PairingCrypto.equal(mac, want) else { return authFailed(.badMac) }
         authenticatedLaptop = laptopID
         let reply = PairingCrypto.authMac(key: key, role: "phone", phoneID: phoneID, laptopID: laptopID,
                                           phoneNonce: nonce, laptopNonce: laptopNonce)
         return [.send(Encode.object(.authOK, ["mac": reply.hex])), .authenticated(laptopID: laptopID)]
+    }
+
+    /// The first failed AUTH on a connection is answered with REFUSED and the connection stays open, so the
+    /// laptop can pair on it (it does so only once its user has allowed pairing there). A second failed
+    /// AUTH, or one after pairing, closes it.
+    private func authFailed(_ reason: Refusal) -> [Action] {
+        guard !failedAuth, request == nil else { return [refuse(reason)] }
+        failedAuth = true
+        lastRefusal = reason
+        return [.send(Self.refusal(reason))]
     }
 
     /// 32 lowercase hex digits, checked on UTF-8 bytes (see `Data(hex:)`): every field that goes into
