@@ -104,9 +104,8 @@ DECODER_LABELS = {"vah264dec": "VA-API (GPU)", "nvh264dec": "NVIDIA NVDEC (GPU)"
                   "openh264dec": "software (OpenH264)"}
 # Elements of the CUDA colour path used with nvh264dec when there is no vapostproc.
 CUDA_CONVERT = ("cudaupload", "cudaconvertscale", "cudadownload")
-NO_GPU_HINT = ("no GPU decoder found: for Intel/AMD install the VA plugin (gstreamer1.0-plugins-bad) and a VA "
-               "driver (intel-media-va-driver or mesa-va-drivers); for NVIDIA with its own driver, the nvcodec "
-               "plugin (gstreamer1.0-plugins-bad)")
+NO_GPU_HINT = ("no GPU decoder found: for Intel/AMD install GStreamer's VA plugin and your GPU's VA driver; for "
+               "NVIDIA with its own driver, GStreamer's nvcodec plugin (iceperch doctor names the packages)")
 
 
 def _have(name: str) -> bool:

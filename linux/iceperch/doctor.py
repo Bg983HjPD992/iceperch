@@ -400,9 +400,16 @@ def run_checks(env: Env) -> list[Check]:
                 fixes = ["the GPU decoder failed during this run; systemctl --user restart iceperch tries it again",
                          "if it keeps failing, report it with this output"]
             elif why.startswith("no GPU decoder"):
-                fixes = ["Intel/AMD: install gstreamer1.0-plugins-bad and intel-media-va-driver (Intel) or "
-                         "mesa-va-drivers (AMD), then systemctl --user restart iceperch",
-                         "NVIDIA with its own driver: install gstreamer1.0-plugins-bad (nvcodec), then restart"]
+                fixes = ["Intel: " + install_cmd(env, {"debian": "gstreamer1.0-plugins-bad intel-media-va-driver",
+                                                       "fedora": "gstreamer1-plugins-bad-free intel-media-driver",
+                                                       "arch": "gst-plugin-va intel-media-driver"}),
+                         "AMD: " + install_cmd(env, {"debian": "gstreamer1.0-plugins-bad mesa-va-drivers",
+                                                     "fedora": "gstreamer1-plugins-bad-free mesa-va-drivers",
+                                                     "arch": "gst-plugin-va libva-mesa-driver"}),
+                         "NVIDIA with its own driver (nvcodec plugin): " + install_cmd(env, {"debian": "gstreamer1.0-plugins-bad",
+                                                                            "fedora": "gstreamer1-plugins-bad-freeworld",
+                                                                            "arch": "gst-plugins-bad"}),
+                         "then: systemctl --user restart iceperch"]
             add(Check(NOTE, f"decoding in software ({decoder}): works, but uses more CPU than a GPU decoder"
                       + (f" ({why})" if why and not fixes else "") + gpu, fixes))
         elif decoder:
