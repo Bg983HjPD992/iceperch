@@ -22,7 +22,7 @@ MOVED=.disabled-by-iceperch
 OLD_MOVED=.disabled-by-phonecam
 PPA_SOURCE="$ETC/apt/sources.list.d/iceperch.sources"
 PPA_KEY=/usr/share/keyrings/iceperch-archive-keyring.gpg
-PPA_URL=https://ppa.launchpadcontent.net/iceperch/iceperch/ubuntu
+PPA_URL=https://ppa.launchpadcontent.net/iceperch/ppa/ubuntu
 
 say() { printf 'iceperch: %s\n' "$*"; }
 
@@ -132,6 +132,14 @@ add_source() {
     if [ -z "$codename" ]; then return 0; fi  # not Ubuntu-based: no PPA
     if [ ! -e "$R$PPA_KEY" ]; then return 0; fi
     mkdir -p "$(dirname "$PPA_SOURCE")"
+    # Added already by hand (add-apt-repository ppa:iceperch/ppa): a second entry with another
+    # Signed-By would stop apt updating, so leave theirs alone and drop ours.
+    for f in "$(dirname "$PPA_SOURCE")"/*.list "$(dirname "$PPA_SOURCE")"/*.sources; do
+        [ -e "$f" ] && [ "$f" != "$PPA_SOURCE" ] || continue
+        if grep -Eqs '^[^#]*(ppa\.launchpadcontent\.net|ppa\.launchpad\.net)/iceperch/ppa' "$f"; then
+            rm -f "$PPA_SOURCE"; return 0
+        fi
+    done
     tmp="$PPA_SOURCE.tmp"
     cat > "$tmp" <<EOF
 # Added by the iceperch package: updates through Software Updater. Removed with the package.
