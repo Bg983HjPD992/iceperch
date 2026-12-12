@@ -1,0 +1,21 @@
+[Unit]
+Description=Iceperch: iPhone as a webcam (keeps the "iPhone Camera" virtual camera open)
+# Keep retrying forever: the camera must come back whatever happened.
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/iceperch run --stats 60
+Restart=always
+RestartSec=2
+# The service decodes video from whatever iPhone is plugged in, so keep what a bad stream could reach
+# small. It only talks to Unix sockets (usbmuxd, its own status socket); with no AF_INET it cannot open a
+# network connection. (AF_NETLINK is for device discovery by GStreamer/udev.)
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=default.target

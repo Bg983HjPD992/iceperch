@@ -1,0 +1,3 @@
+#!/bin/sh
+# Iceperch (package install): iceperch status | doctor | run
+PYTHONPATH="/usr/lib/iceperch${PYTHONPATH:+:$PYTHONPATH}" exec /usr/bin/python3 -m iceperch "$@"

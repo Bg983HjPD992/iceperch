@@ -1,0 +1,6 @@
+iceperch (0.2.0) noble; urgency=medium
+
+  * First package: the "iPhone Camera" virtual camera and the per-user service,
+    installed from App Center with no command line (V2-PLAN M3).
+
+ -- Iceperch <hello@iceperch.com>  Fri, 11 Dec 2026 18:00:00 -0500

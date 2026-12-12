@@ -1,0 +1,6 @@
+# Only what the Linux package needs goes into the source package.
+tar-ignore = ".git"
+tar-ignore = "ios"
+tar-ignore = "brand"
+tar-ignore = "docs"
+tar-ignore = "__pycache__"

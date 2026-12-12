@@ -1,0 +1,14 @@
+#!/usr/bin/make -f
+# The program is plain Python run from /usr/lib/iceperch (no build step); see debian/install.
+%:
+	dh $@
+
+# The tests need GStreamer, a v4l2loopback device and minutes of wall time: they run in the repo, not here.
+override_dh_auto_test:
+
+# Enabled for every user (systemctl --global) by dh_installsystemduser; started in postinst.
+override_dh_installsystemduser:
+	dh_installsystemduser --name=iceperch
+
+override_dh_installsystemd:
+	dh_installsystemd --name=iceperch-camera --no-stop-on-upgrade

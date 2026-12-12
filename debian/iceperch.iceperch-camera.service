@@ -1,0 +1,17 @@
+[Unit]
+Description=Iceperch: make sure the "iPhone Camera" virtual camera exists
+Documentation=https://iceperch.com/support/#no-camera
+After=systemd-modules-load.service
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Loads v4l2loopback if nothing did. Then, if no device is called "iPhone Camera" (another app's options
+# won, or the module was loaded before ours applied), adds one through /dev/v4l2loopback (0.13+). Never
+# unloads or reloads the module, so other apps' cameras are left alone.
+ExecStartPre=-/usr/sbin/modprobe v4l2loopback
+ExecStart=/usr/bin/env PYTHONPATH=/usr/lib/iceperch /usr/bin/python3 -m iceperch.loopback add
+
+[Install]
+WantedBy=multi-user.target

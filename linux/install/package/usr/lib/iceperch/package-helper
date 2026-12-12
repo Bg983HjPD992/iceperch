@@ -1,0 +1,160 @@
+#!/bin/sh
+# Called by the iceperch package's maintainer scripts (as root). Shared by the .deb and, later, the
+# Fedora and Arch packages.
+#
+#   package-helper migrate        remove an install.sh (or phonecam) install: its system configs and each
+#                                 user's own copy (unit, command, program). Configs it moved aside stay
+#                                 moved aside, under Iceperch's name, until the package is removed.
+#   package-helper start-users    reload and (re)start iceperch.service for every logged-in user
+#   package-helper stop-users     stop it for every logged-in user
+#   package-helper camera         load the module / add "iPhone Camera" now (never unloads anything)
+#   package-helper restore        put back other apps' configs that install.sh moved aside
+#   package-helper add-source     add the Launchpad PPA as an apt source (Ubuntu and derivatives)
+#   package-helper remove-source  remove it
+#
+# Test mode: ICEPERCH_SYSROOT=/dir puts every system path under /dir, takes homes from $ICEPERCH_HOMES
+# ("user:home ..."), never switches user and only prints the systemctl/modprobe commands.
+set -eu
+
+R=${ICEPERCH_SYSROOT:-}
+ETC="$R/etc"
+MOVED=.disabled-by-iceperch
+OLD_MOVED=.disabled-by-phonecam
+PPA_SOURCE="$ETC/apt/sources.list.d/iceperch.sources"
+PPA_KEY=/usr/share/keyrings/iceperch-archive-keyring.gpg
+PPA_URL=https://ppa.launchpadcontent.net/iceperch/iceperch/ubuntu
+
+say() { printf 'iceperch: %s\n' "$*"; }
+
+# Commands that touch the running system: printed, not run, in test mode.
+sys() {
+    if [ -n "$R" ]; then printf '  + %s\n' "$*"; return 0; fi
+    "$@"
+}
+
+# "user home" for each account with a real home (uid 1000-59999), one per line.
+homes() {
+    if [ -n "$R" ]; then
+        for uh in ${ICEPERCH_HOMES:-}; do printf '%s %s\n' "${uh%%:*}" "${uh#*:}"; done
+        return 0
+    fi
+    getent passwd | awk -F: '$3 >= 1000 && $3 < 60000 { print $1, $6 }' | while read -r u h; do
+        [ -d "$h" ] && printf '%s %s\n' "$u" "$h"
+    done
+    return 0
+}
+
+# Run as that user, so a symlink in their home can never make root delete or read anything else.
+as_user() {  # user command...
+    u=$1; shift
+    if [ -n "$R" ]; then "$@"; return; fi
+    runuser -u "$u" -- "$@"
+}
+
+# Users whose systemd user manager is running (logged in, or lingering).
+running_users() {
+    if [ -n "$R" ]; then printf '%s\n' ${ICEPERCH_RUNNING:-}; return 0; fi
+    for d in /run/user/[0-9]*; do
+        [ -S "$d/systemd/private" ] || continue
+        getent passwd "${d##*/}" | cut -d: -f1
+    done
+    return 0
+}
+
+userctl() {  # user args...
+    u=$1; shift
+    sys systemctl --user --machine="$u@" --quiet "$@" || true
+}
+
+migrate_user() {  # user home name marker
+    u=$1 h=$2 name=$3 marker=$4
+    unit="$h/.config/systemd/user/$name.service"
+    bin="$h/.local/bin/$name"
+    share="$h/.local/share/$name"
+    ours=0
+    if as_user "$u" grep -qs "$marker" "$bin"; then ours=1; fi
+    if as_user "$u" grep -qs "install.sh" "$unit"; then ours=1; fi
+    [ "$ours" = 1 ] || return 0
+    say "removing $u's $name install from install.sh (the package replaces it)"
+    if running_users | grep -qx "$u"; then userctl "$u" disable --now "$name.service"; fi
+    as_user "$u" rm -f "$unit" "$h/.config/systemd/user/default.target.wants/$name.service"
+    if as_user "$u" grep -qs "$marker" "$bin"; then as_user "$u" rm -f "$bin"; fi
+    as_user "$u" rm -rf "$share"
+    if running_users | grep -qx "$u"; then userctl "$u" daemon-reload; fi
+}
+
+migrate() {
+    # System files install.sh wrote (marked as such; an admin's own iceperch.conf is left alone).
+    for d in modprobe.d modules-load.d depmod.d; do
+        f="$ETC/$d/iceperch.conf"
+        if grep -qs "Installed by Iceperch (install.sh)" "$f"; then say "removing $f (from install.sh)"; rm -f "$f"; fi
+        f="$ETC/$d/phonecam.conf"
+        if [ -e "$f" ]; then say "removing $f (from the old phonecam install)"; rm -f "$f"; fi
+    done
+    for f in "$ETC"/modprobe.d/*"$OLD_MOVED"; do
+        [ -e "$f" ] && mv "$f" "${f%"$OLD_MOVED"}$MOVED"
+    done
+    homes | while read -r u h; do
+        migrate_user "$u" "$h" iceperch "# Installed by Iceperch install.sh"
+        migrate_user "$u" "$h" phonecam "# Installed by phonecam install.sh"
+    done
+}
+
+restore() {
+    for f in "$ETC"/modprobe.d/*"$MOVED" "$ETC"/modprobe.d/*"$OLD_MOVED"; do
+        [ -e "$f" ] || continue
+        orig=${f%"$MOVED"}; orig=${orig%"$OLD_MOVED"}
+        if [ -e "$orig" ]; then continue; fi
+        say "putting back $orig (moved aside by Iceperch's install.sh)"
+        mv "$f" "$orig"
+    done
+}
+
+start_users() {
+    running_users | while read -r u; do
+        userctl "$u" daemon-reload
+        userctl "$u" restart iceperch.service
+    done
+}
+
+stop_users() {
+    running_users | while read -r u; do userctl "$u" stop iceperch.service; done
+}
+
+camera() {
+    # The module, if nothing loaded it yet (our options apply), then "iPhone Camera" if another app's
+    # options won or the module was loaded before ours (v4l2loopback 0.13+; 0.12 needs a restart).
+    sys systemctl restart iceperch-camera.service || true
+}
+
+add_source() {
+    codename=$(. "$ETC/os-release" 2>/dev/null; echo "${UBUNTU_CODENAME:-}")
+    if [ -z "$codename" ]; then return 0; fi  # not Ubuntu-based: no PPA
+    if [ ! -e "$R$PPA_KEY" ]; then return 0; fi
+    mkdir -p "$(dirname "$PPA_SOURCE")"
+    tmp="$PPA_SOURCE.tmp"
+    cat > "$tmp" <<EOF
+# Added by the iceperch package: updates through Software Updater. Removed with the package.
+Types: deb
+URIs: $PPA_URL
+Suites: $codename
+Components: main
+Signed-By: $PPA_KEY
+EOF
+    if cmp -s "$tmp" "$PPA_SOURCE"; then rm -f "$tmp"; else mv "$tmp" "$PPA_SOURCE"; fi
+}
+
+remove_source() {
+    rm -f "$PPA_SOURCE"
+}
+
+case ${1:-} in
+    migrate) migrate ;;
+    start-users) start_users ;;
+    stop-users) stop_users ;;
+    camera) camera ;;
+    restore) restore ;;
+    add-source) add_source ;;
+    remove-source) remove_source ;;
+    *) sed -n '2,20p' "$0"; exit 2 ;;
+esac

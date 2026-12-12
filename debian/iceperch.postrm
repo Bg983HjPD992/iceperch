@@ -1,0 +1,27 @@
+#!/bin/sh
+set -e
+# The helper is gone with the package by now, so these steps are written out here.
+if [ "$1" = remove ] || [ "$1" = purge ]; then
+    rm -f /etc/apt/sources.list.d/iceperch.sources
+    # Other apps' configs that Iceperch's install.sh moved aside (with the user's consent) go back.
+    for f in /etc/modprobe.d/*.disabled-by-iceperch /etc/modprobe.d/*.disabled-by-phonecam; do
+        [ -e "$f" ] || continue
+        orig=${f%.disabled-by-iceperch}; orig=${orig%.disabled-by-phonecam}
+        [ -e "$orig" ] || mv "$f" "$orig"
+    done
+    for d in /lib/modules/*/modules.dep; do
+        [ -e "$d" ] && depmod -a "$(basename "$(dirname "$d")")" || true
+    done
+fi
+#DEBHELPER#
+# App Center uninstalls with "remove", not "purge", and nothing may stay behind: drop the units' enable
+# links and deb-systemd-helper's records now rather than at purge (the package has no other state).
+if [ "$1" = remove ] && command -v deb-systemd-helper >/dev/null; then
+    deb-systemd-helper purge iceperch-camera.service >/dev/null || true
+    deb-systemd-helper unmask iceperch-camera.service >/dev/null || true
+    deb-systemd-helper --user purge iceperch.service >/dev/null || true
+    deb-systemd-helper --user unmask iceperch.service >/dev/null || true
+    rmdir /etc/systemd/user/default.target.wants /var/lib/systemd/deb-systemd-user-helper-enabled/default.target.wants \
+        2>/dev/null || true
+fi
+exit 0

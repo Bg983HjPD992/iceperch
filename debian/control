@@ -1,0 +1,32 @@
+Source: iceperch
+Section: video
+Priority: optional
+Maintainer: Iceperch <hello@iceperch.com>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.6.2
+Homepage: https://iceperch.com/
+Vcs-Browser: https://github.com/Bg983HjPD992/iceperch
+Rules-Requires-Root: no
+
+Package: iceperch
+Architecture: all
+Depends: ${misc:Depends},
+         python3 (>= 3.10),
+         python3-gi,
+         gir1.2-gstreamer-1.0,
+         gstreamer1.0-plugins-base,
+         gstreamer1.0-plugins-good,
+         gstreamer1.0-plugins-bad,
+         gstreamer1.0-libav,
+         usbmuxd,
+         kmod
+Recommends: libnotify-bin
+Description: iPhone as a webcam: the computer side
+ Iceperch turns an iPhone into a webcam over USB. This package provides the
+ "iPhone Camera" virtual camera (a v4l2loopback device) and a small service
+ that starts at login for each user, receives the video from the Iceperch app
+ on the phone, decodes it (on the GPU when it can) and keeps the camera
+ producing frames, with a placeholder picture while no phone is connected.
+ .
+ Commands: "iceperch status" shows what the service is doing and
+ "iceperch doctor" checks every step from the kernel module to the phone.

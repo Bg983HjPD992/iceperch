@@ -1,0 +1,20 @@
+#!/bin/sh
+set -e
+H=/usr/lib/iceperch/package-helper
+
+if [ "$1" = configure ]; then
+    $H migrate || true        # an install.sh / phonecam install becomes this package
+    $H add-source || true     # updates through Software Updater (Launchpad PPA)
+    # Our depmod.d override decides which v4l2loopback copy loads: rebuild each kernel's module index.
+    for d in /lib/modules/*/modules.dep; do
+        [ -e "$d" ] && depmod -a "$(basename "$(dirname "$d")")" || true
+    done
+fi
+
+#DEBHELPER#
+
+if [ "$1" = configure ]; then
+    $H camera || true         # load the module, or add "iPhone Camera" next to other apps' cameras
+    $H start-users || true    # logged-in users get the (new) service now, not at their next login
+fi
+exit 0
