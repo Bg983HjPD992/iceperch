@@ -75,11 +75,11 @@ class PairsAndStreams(PairingBase):
         p = self.phone("--pair-delay", "2")
         self.assertTrue(self.wait_stats(lambda s: s.state == "pairing" and s.pair_code, 3.0))
         code = self.receiver.stats.pair_code
-        self.assertRegex(code, r"^\d{4}$")
+        self.assertRegex(code, r"^\d{6}$")
         self.assertIn(f"code {code}", p.log_text())  # the phone's prompt shows the same code
         notes = NT.NotificationPolicy().update(0.0, state="pairing", pair_code=code)
         self.assertEqual([n.key for n in notes], ["pair"])
-        self.assertIn(code, notes[0].summary)
+        self.assertIn(PA.spaced(code), notes[0].summary)
         self.assertIsNotNone(self.rec.wait_live(4.0, after=p.ready_at), self.dump_phone_logs())
         self.assertIsNone(self.receiver.stats.pair_code)
 
@@ -155,6 +155,80 @@ class UnpairedPeer(PairingBase):
         self.assertEqual(set(P.parse_json(seen[0][1])), {"proto", "app", "id", "nonce"})
         self.assertTrue(set(types[1:]) <= {P.MsgType.PING}, types)
         self.assertIsNotNone(closed_at, "an unpaired, silent peer kept the slot")
+        self.assertLess(closed_at, 4.0)
+
+
+class GrindingGoBetween(PairingBase):
+    """PAIRING.md "Rate limits": a go-between playing the laptop can compute the phone's code once it has
+    PAIR_KEY and hang up before revealing if it is not the code it wants. Each such attempt must make the
+    next one wait (3 s, 6 s, ...), and a peer may not sit between PAIR_KEY and the reveal."""
+
+    def attempt(self, reveal: bool = False) -> tuple[str, dict]:
+        """One try: HELLO, PAIR_REQ, then whatever came back (PAIR_KEY or REFUSED); hang up unless reveal."""
+        sock = socket.create_connection(("127.0.0.1", self.port), timeout=2)
+        reader = P.MessageReader()
+        try:
+            def next_msg():
+                while True:
+                    for m in reader:
+                        if m.type != P.MsgType.PING:
+                            return m
+                    data = sock.recv(65536)
+                    if not data:
+                        return None
+                    reader.feed(data)
+            hello = P.parse_json(next_msg().payload)
+            pairing = PA.LaptopPairing(laptop_id=PA.new_id(), name="grinder", phone_id=hello["id"],
+                                       phone_nonce=bytes.fromhex(hello["nonce"]))
+            sock.sendall(P.pack_json(P.MsgType.PAIR_REQ, pairing.request()))
+            m = next_msg()
+            if m.type == P.MsgType.REFUSED:
+                return "refused", P.parse_json(m.payload)
+            self.assertEqual(m.type, P.MsgType.PAIR_KEY)
+            if reveal:
+                sock.sendall(P.pack_json(P.MsgType.PAIR_REVEAL, pairing.reveal(P.parse_json(m.payload))))
+            return "key", {}
+        finally:
+            sock.close()
+
+    def test_aborted_attempts_make_the_next_wait_longer(self):
+        p = self.phone("--pair", "ignore")
+        self.assertEqual(self.attempt()[0], "key")  # first try gets the phone's key, then hangs up
+        time.sleep(0.3)
+        kind, body = self.attempt()
+        self.assertEqual((kind, body.get("reason"), body.get("retry_s")), ("refused", "busy", 3.0))
+        time.sleep(3.2)
+        self.assertEqual(self.attempt()[0], "key")  # allowed again, and aborted again
+        time.sleep(0.3)
+        kind, body = self.attempt()
+        self.assertEqual(body.get("reason"), "busy")
+        self.assertGreaterEqual(body.get("retry_s"), 5.0)  # 6 s now, not 3
+        self.assertIn("next one in 6 s", p.log_text())
+
+    def test_peer_may_not_sit_between_key_and_reveal(self):
+        self.phone("--pair", "ignore")
+        sock = socket.create_connection(("127.0.0.1", self.port), timeout=0.2)
+        reader = P.MessageReader()
+        start, closed_at, sent = time.monotonic(), None, False
+        while time.monotonic() - start < 6:
+            try:
+                data = sock.recv(65536)
+            except socket.timeout:
+                continue
+            if not data:
+                closed_at = time.monotonic() - start
+                break
+            reader.feed(data)
+            for m in reader:
+                if m.type == P.MsgType.HELLO and not sent:
+                    hello = P.parse_json(m.payload)
+                    pairing = PA.LaptopPairing(laptop_id=PA.new_id(), name="staller", phone_id=hello["id"],
+                                               phone_nonce=bytes.fromhex(hello["nonce"]))
+                    sock.sendall(P.pack_json(P.MsgType.PAIR_REQ, pairing.request()))
+                    sent = True
+        sock.close()
+        self.assertTrue(sent)
+        self.assertIsNotNone(closed_at, "a peer that never revealed kept the slot")
         self.assertLess(closed_at, 4.0)
 
 

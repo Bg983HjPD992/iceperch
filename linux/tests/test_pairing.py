@@ -35,7 +35,7 @@ VECTORS = {
     "shared": "c9ea6a3f79a000b60b076d4afc990b272f3f0b5aaa3f0b8713c209273e363863",
     "commit": "cc1bf1c8c342414d9d662ed9fe1fbdf3b9f8382ca5ad0b4b4c97d24403ee2fe8",
     "transcript": "39f55a65dfdf5b1597ccd7bf561efaa7474df917c491af52e46cbc56ff25cd8c",
-    "code": "6061",
+    "code": "746061",
     "key": "f77eebce55aaeead751e34914ea82b534fd81fd065586b8bdafb9ad6b5eb6aa3",
     "pair_ok_mac": "7f8d980037d1f5bd2e8f0871fff78c17d0477950acb33792ed4346cc992b790c",
     "auth_laptop": "2d20610ad8f8b9b505a080d11df9f43b811bb78f71c18f498ef9d139240192ef",
@@ -65,11 +65,40 @@ def compute_vectors() -> dict:
     }
 
 
+class Limiter(unittest.TestCase):
+    """Same cases as the Swift PairingLimiter tests."""
+
+    def test_doubles_up_to_five_minutes_and_forgets(self):
+        lim, t, waits = PA.PairingLimiter(), 1000.0, []
+        self.assertEqual(lim.wait(t), 0)
+        for _ in range(9):
+            lim.aborted(t)
+            waits.append(lim.wait(t))
+            t += waits[-1]
+            self.assertEqual(lim.wait(t), 0)
+        self.assertEqual(waits, [3, 6, 12, 24, 48, 96, 192, 300, 300])
+        lim.aborted(t + 601)
+        self.assertEqual(lim.wait(t + 601), 3)
+
+    def test_gap_after_prompt_never_shortens_a_wait(self):
+        lim = PA.PairingLimiter()
+        lim.prompt_ended(0.0)
+        self.assertEqual(lim.wait(0.0), 3)
+        self.assertEqual(lim.wait(3.0), 0)
+        lim.aborted(0.0)
+        lim.aborted(0.0)
+        lim.prompt_ended(0.0)
+        self.assertEqual(lim.wait(0.0), 6)
+
+    def test_spaced(self):
+        self.assertEqual(PA.spaced("746061"), "746 061")
+
+
 class Crypto(unittest.TestCase):
     def test_both_sides_agree(self):
         v = compute_vectors()
         self.assertEqual(PA.x25519(PHONE_PRIV, bytes.fromhex(v["laptop_pub"])).hex(), v["shared"])
-        self.assertRegex(v["code"], r"^\d{4}$")
+        self.assertRegex(v["code"], r"^\d{6}$")
 
     def test_vectors_match_swift(self):
         """Fill VECTORS from compute_vectors() whenever the handshake changes, and copy them into
@@ -91,7 +120,7 @@ class Crypto(unittest.TestCase):
 
     def test_go_between_gets_other_codes(self):
         """A relay that runs its own exchange with each side cannot make the two codes match (except by
-        1-in-10000 luck): the laptop committed to its public value before the relay saw the phone's."""
+        1-in-a-million luck): the laptop committed to its public value before the relay saw the phone's."""
         mismatches = 0
         for _ in range(20):
             laptop = PA.LaptopPairing(laptop_id=LAPTOP_ID, name=NAME, phone_id=PHONE_ID, phone_nonce=PHONE_NONCE)

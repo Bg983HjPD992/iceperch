@@ -242,10 +242,10 @@ class PairingNotificationTest(unittest.TestCase):
                 for note in policy.update(t, state="pairing" if code else "waiting", pair_code=code):
                     n.send(note)
 
-            tick(0.0, "1111")
+            tick(0.0, "111111")
             self.assertTrue(wait_for(lambda: len(lines(record)) == 1, timeout=5))
-            tick(1.0, "1111")  # same attempt: nothing new
-            tick(2.0, "2222")  # pairing timed out and started again before a tick saw it end
+            tick(1.0, "111111")  # same attempt: nothing new
+            tick(2.0, "222222")  # pairing timed out and started again before a tick saw it end
             self.assertTrue(wait_for(lambda: len(lines(record)) == 2, timeout=5))
             first, second = lines(record)
             for line in (first, second):
@@ -253,12 +253,12 @@ class PairingNotificationTest(unittest.TestCase):
                 self.assertNotIn("--action", line)
                 self.assertIn("--print-id", line)
             self.assertNotIn("--replace-id", first)
-            self.assertIn("code 1111", first)
+            self.assertIn("code 111 111", first)
             self.assertIn("--replace-id=41", second)
-            self.assertIn("code 2222", second)
+            self.assertIn("code 222 222", second)
             tick(3.0, None)  # paired (or cancelled): the code goes
             self.assertTrue(wait_for(lambda: lines(closed) == ["41"], timeout=5))  # replaced, so the same id
-            tick(4.0, "3333")  # cancelled, asked again 30 s later: a fresh notification, nothing to replace
+            tick(4.0, "333333")  # cancelled, asked again 30 s later: a fresh notification, nothing to replace
             self.assertTrue(wait_for(lambda: len(lines(record)) == 3, timeout=5))
             self.assertNotIn("--replace-id", lines(record)[2])
             tick(5.0, None)

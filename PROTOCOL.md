@@ -151,8 +151,8 @@ Ids are 16 random bytes (32 hex digits); nonces 32 random bytes. SHA-256, HMAC-S
 5. Laptop: a wrong AUTH_OK `mac` means the peer is not the paired phone: close, use nothing from it.
 
 Before AUTH_OK the phone sends only HELLO, PING, PONG, PAIR_KEY, PAIR_OK and REFUSED, and skips everything
-it receives except PING, PAIR_REQ, PAIR_REVEAL and AUTH. A peer that sends neither AUTH nor PAIR_REQ within
-3 s is closed, so it cannot keep the one client slot.
+it receives except PING, PAIR_REQ, PAIR_REVEAL and AUTH. A peer that has neither passed AUTH nor reached
+the pairing prompt (a valid PAIR_REVEAL) within 3 s is closed, so it cannot keep the one client slot.
 
 ### Pairing
 
@@ -162,17 +162,18 @@ On a connection whose HELLO names a phone the laptop has no key for (or one that
 1. Laptop: new X25519 key pair (`priv_l`, `pub_l`), fresh nonce `nl`. → PAIR_REQ `{proto: 2, id: laptop_id,
    name, commit}` with `name` = its hostname (≤ 255 UTF-8 bytes) and
    `commit = SHA256("iceperch-commit-1" ‖ enc(pub_l) ‖ enc(nl))`.
-2. Phone: another prompt is up, or one ended less than 3 s ago → REFUSED `busy` with `retry_s: 3`. Otherwise
-   a new X25519 key pair → PAIR_KEY `{pub: pub_p}`.
+2. Phone: not yet allowed (below) → REFUSED `busy` with `retry_s` (whole seconds). Otherwise a new X25519
+   key pair → PAIR_KEY `{pub: pub_p}`.
 3. Laptop → PAIR_REVEAL `{pub: pub_l, nonce: nl}`.
 4. Phone: checks `commit` (a mismatch closes the connection). Both sides now compute
    - `shared = X25519(own priv, other pub)` (an all-zero result is an error),
    - `T = SHA256("iceperch-pair-1" ‖ enc(phone_id) ‖ enc(laptop_id) ‖ enc(name) ‖ enc(np) ‖ enc(nl) ‖ enc(pub_l) ‖ enc(pub_p))`
      with `name` exactly as sent,
-   - `code = u32_be(HKDF(shared, salt T, info "iceperch code", 4 bytes)) mod 10000`, shown as 4 digits,
+   - `code = u32_be(HKDF(shared, salt T, info "iceperch code", 4 bytes)) mod 1000000`, 6 digits, shown
+     as two groups of three ("482 193"),
    - `key = HKDF(shared, salt T, info "iceperch key", 32 bytes)`.
    The laptop shows the code in a desktop notification and `iceperch status`; the phone shows
-   "Pair with <name>? Code NNNN. Tap Pair only if the computer shows the same code." (the name with
+   "Pair with <name>? Code NNN NNN. Tap Pair only if the computer shows the same code." (the name with
    control and format characters removed, ≤ 63 characters).
 5. Pair → the phone stores `key` against `laptop_id` (Keychain) and sends PAIR_OK
    `{mac: HMAC(key, "iceperch-pair-ok" ‖ T)}`; the laptop checks it and stores `key` against `phone_id`
@@ -182,14 +183,20 @@ On a connection whose HELLO names a phone the laptop has no key for (or one that
 6. The laptop continues with AUTH (step 3 of "Every connection").
 
 The key is never sent. The commitment means neither side can choose its public value after seeing the
-other's, so a go-between cannot steer the two codes to match (1 in 10 000 per attempt, and each attempt
-needs a tap on the phone).
+other's, so a go-between cannot steer the two codes to match: 1 in a million per attempt.
+
+When the phone takes a PAIR_REQ (step 2): not while a prompt is up (`retry_s` 3), not within 3 s of a
+prompt ending, and not before the wait set by attempts that got PAIR_KEY and ended before the prompt (no
+valid PAIR_REVEAL: the connection closed, timed out or the commitment did not match). Such an attempt is
+what a go-between playing the laptop does when it has computed the phone's code from PAIR_KEY and does not
+like it, so each one makes the next PAIR_REQ wait 3 s, then 6, 12, ... up to 300 s; the count is forgotten
+after 10 minutes without one. A real laptop reveals at once and never meets this.
 
 ### REFUSED reasons
 
 | reason     | when | the laptop then |
 |------------|------|-----------------|
-| `busy`     | a prompt is up or just ended | retries after `retry_s` |
+| `busy`     | a prompt is up or just ended, or the wait after aborted attempts (step 2 above) | retries after `retry_s`, or after 5 s if that is sooner |
 | `declined` | Cancel on the phone | waits 30 s before asking that phone again |
 | `timeout`  | nobody answered in 3 minutes | asks again on the next connection |
 | `unknown`  | AUTH from a laptop the phone has no key for (e.g. Forget on the phone) | pairs on the next connection; keeps its old key until a new pairing replaces it |

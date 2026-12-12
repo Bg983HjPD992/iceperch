@@ -256,6 +256,11 @@ def _num(v: float | None, fmt: str = "{:.1f}", unit: str = "") -> str:
     return "-" if v is None else fmt.format(v) + unit
 
 
+def _spaced(code: str) -> str:
+    """"482193" -> "482 193" (as pairing.spaced; status stays free of the crypto import)."""
+    return f"{code[:3]} {code[3:]}" if len(code) == 6 else code
+
+
 def format_status(st: dict) -> str:
     if st.get("standby"):
         return (f"Iceperch {st['version']}, running {_fmt_duration(st['uptime_s'])} (pid {st['pid']})\n"
@@ -284,7 +289,7 @@ def format_status(st: dict) -> str:
                          f"{_num(sm['fps_decoded'])} decoded, round trip {_num(ph['rtt_ms'], unit=' ms')}")
     elif ph["state"] == "pairing" and ph.get("pair_code"):
         lines.append(f"  phone    pairing: the iPhone asks whether to pair with this computer. Tap Pair on it "
-                     f"only if it shows code {ph['pair_code']}")
+                     f"only if it shows code {_spaced(ph['pair_code'])}")
     else:
         why = ph.get("waiting_reason") or (f"last connection ended: {ph['last_error']}" if ph["last_error"]
                                            else "connecting")

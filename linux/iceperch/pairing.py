@@ -4,7 +4,7 @@ The handshake functions are shared by the service, tools/fakephone and ios/tools
 ios/IceperchKit's Pairing.swift byte for byte (test vectors in tests/test_pairing.py and PairingTests.swift).
 
 - Pairing: X25519 between the laptop and the phone, with the laptop committing to its public value first, so a
-  go-between cannot steer the 4-digit code. Both sides derive the code and the key from the shared secret and
+  go-between cannot steer the 6-digit code. Both sides derive the code and the key from the shared secret and
   a transcript of everything said. The key is never sent.
 - Every connection: HMAC-SHA256 challenge and response over both sides' fresh nonces, before the phone says
   anything about itself or sends any video.
@@ -183,9 +183,14 @@ def transcript(*, phone_id: str, laptop_id: str, name: str, phone_nonce: bytes, 
 
 
 def pair_code(shared: bytes, transcript_hash: bytes) -> str:
-    """The 4-digit code both sides show."""
+    """The 6-digit code both sides show (as "482 193": see `spaced`)."""
     n = int.from_bytes(hkdf_sha256(shared, transcript_hash, b"iceperch code", 4), "big")
-    return f"{n % 10000:04d}"
+    return f"{n % 1_000_000:06d}"
+
+
+def spaced(code: str) -> str:
+    """"482193" -> "482 193", for reading and comparing."""
+    return f"{code[:3]} {code[3:]}" if len(code) == 6 else code
 
 
 def pair_key(shared: bytes, transcript_hash: bytes) -> bytes:
@@ -419,6 +424,36 @@ class LaptopAuth:
 
 
 # -- the laptop's key store ------------------------------------------------------
+
+class PairingLimiter:
+    """The phone's limit on pairing attempts (PAIRING.md "Rate limits"; the app's `PairingLimiter` in
+    IceperchKit, mirrored for fakephone). An attempt that got the phone's PAIR_KEY and went away before the
+    prompt is what a go-between grinding for a code does: each one makes the next PAIR_REQ wait 3 s,
+    doubling, up to 5 minutes, forgotten after 10 quiet minutes. A prompt that ends holds off the next 3 s.
+    Times are time.monotonic() seconds."""
+
+    GAP_S = 3.0
+    MAX_WAIT_S = 300.0
+    FORGET_AFTER_S = 600.0
+
+    def __init__(self) -> None:
+        self.not_before = float("-inf")
+        self.strikes = 0
+        self.last_abort = float("-inf")
+
+    def wait(self, now: float) -> float:
+        return max(0.0, self.not_before - now)
+
+    def prompt_ended(self, now: float) -> None:
+        self.not_before = max(self.not_before, now + self.GAP_S)
+
+    def aborted(self, now: float) -> None:
+        if now - self.last_abort > self.FORGET_AFTER_S:
+            self.strikes = 0
+        self.strikes += 1
+        self.last_abort = now
+        self.not_before = max(self.not_before, now + min(self.GAP_S * 2 ** (self.strikes - 1), self.MAX_WAIT_S))
+
 
 def config_dir() -> str:
     """$ICEPERCH_CONFIG_DIR, else $XDG_CONFIG_HOME/iceperch, else ~/.config/iceperch."""

@@ -15,7 +15,7 @@ system usbmuxd, using the Linux service's own stdlib modules (linux/iceperch/pro
                                  on, and video restarts with a keyframe; reports RESUME -> keyframe time
 
 Proto 2 (pairing, PROTOCOL.md): like the laptop, phoneprobe proves it holds a key before the phone says
-anything, and pairs first if it has none (the phone shows "Pair with phoneprobe? Code NNNN"; tap Pair if
+anything, and pairs first if it has none (the phone shows "Pair with phoneprobe? Code NNN NNN"; tap Pair if
 it matches the code printed here). Its keys live in ~/.config/iceperch-probe/ (--keys DIR), apart from the
 laptop service's. Pairing needs the `cryptography` package: on the Mac, run it with a venv's python
 (python3 -m venv ~/.venvs/iceperch-probe && ~/.venvs/iceperch-probe/bin/pip install cryptography).
@@ -311,7 +311,7 @@ def authenticate(args, sock: socket.socket, reader: P.MessageReader) -> dict:
 
     def on_code(code):
         if code:
-            print(f"PAIRING: the phone should ask 'Pair with phoneprobe?' and show code {code}. Tap Pair if it "
+            print(f"PAIRING: the phone should ask 'Pair with phoneprobe?' and show code {PA.spaced(code)}. Tap Pair if it "
                   "matches (or Cancel to test that).", flush=True)
 
     t0 = time.monotonic()
@@ -320,9 +320,66 @@ def authenticate(args, sock: socket.socket, reader: P.MessageReader) -> dict:
     return fmt
 
 
+def check_abort_limit(args) -> int:
+    """Play a go-between that has PAIR_KEY, computes the code and hangs up before revealing (PAIRING.md
+    "Rate limits"): the phone must make the next PAIR_REQ wait, longer each time. No prompt appears."""
+    def attempt() -> tuple[str, dict]:
+        sock = connect(args)
+        reader = P.MessageReader()
+        sock.settimeout(3.0)
+        try:
+            def next_msg():
+                while True:
+                    for m in reader:
+                        if m.type != P.MsgType.PING:
+                            return m
+                    data = sock.recv(65536)
+                    if not data:
+                        raise SystemExit_("the phone closed the connection")
+                    reader.feed(data)
+            hello = P.parse_json(next_msg().payload)
+            pairing = PA.LaptopPairing(laptop_id=PA.new_id(), name="phoneprobe-abort", phone_id=hello["id"],
+                                       phone_nonce=bytes.fromhex(hello["nonce"]))
+            sock.sendall(P.pack_json(P.MsgType.PAIR_REQ, pairing.request()))
+            m = next_msg()
+            if m.type == P.MsgType.REFUSED:
+                return "refused", P.parse_json(m.payload)
+            if m.type != P.MsgType.PAIR_KEY:
+                return "other", {"type": m.type}
+            pairing.reveal(P.parse_json(m.payload))  # what a grinder does: it knows the code now
+            return "key", {"code": pairing.code}
+        finally:
+            sock.close()
+
+    problems: list[str] = []
+    expect_wait = 3.0
+    for i in range(3):
+        kind, info = attempt()
+        if kind != "key":
+            problems.append(f"attempt {i + 1}: expected PAIR_KEY, got {kind} {info}")
+            break
+        print(f"attempt {i + 1}: PAIR_KEY (code would be {PA.spaced(info['code'])}); hung up before revealing")
+        time.sleep(0.5)
+        kind, info = attempt()
+        retry = info.get("retry_s")
+        print(f"  right after: {kind} {info}")
+        if kind != "refused" or info.get("reason") != "busy" or retry is None or retry < expect_wait - 1:
+            problems.append(f"after abort {i + 1}: expected busy with retry_s ~{expect_wait:.0f}, got {kind} {info}")
+            break
+        time.sleep(retry + 0.2)
+        expect_wait *= 2
+    for p in problems:
+        print(f"PROBLEM: {p}")
+    if not problems:
+        print("no problems (abandoned attempts make the next wait 3, 6, 12 s; no prompt was shown)")
+    return 1 if problems else 0
+
+
 def probe(args) -> int:
     if args.no_key:
         return check_no_key(args)
+    if args.abort_limit:
+        return check_abort_limit(args)
     problems: list[str] = []
     sock = connect(args)
     reader = P.MessageReader()
@@ -626,6 +683,8 @@ def main() -> int:
     ap.add_argument("--no-key", action="store_true", help="check what an unpaired peer gets: HELLO only, then dropped")
     ap.add_argument("--wrong-key", action="store_true", help="AUTH with a wrong key: the phone must refuse it")
     ap.add_argument("--forget", action="store_true", help="forget phoneprobe's keys first (pairs again)")
+    ap.add_argument("--abort-limit", action="store_true",
+                    help="play a go-between that abandons pairing after PAIR_KEY: each must make the next wait")
     args = ap.parse_args()
     try:
         return probe(args)

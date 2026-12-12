@@ -262,7 +262,7 @@ class Receiver(threading.Thread):
 
     def _on_code(self, code: str | None) -> None:
         if code:
-            log.info("pairing with a new iPhone: tap Pair on it if it shows code %s", code)
+            log.info("pairing with a new iPhone: tap Pair on it if it shows code %s", PA.spaced(code))
         self.stats.pair_code = code
         self.stats.state = "pairing" if code else "connecting"
 

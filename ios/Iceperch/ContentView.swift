@@ -1,5 +1,6 @@
 import AVFoundation
 import SwiftUI
+import IceperchProtocol
 
 /// The app's one screen (V2-PLAN.md "The phone screen"): the camera preview, and a bar along the bottom in
 /// portrait / a column down the right-hand side in landscape, holding the status line and the menu button
@@ -273,7 +274,7 @@ private struct PreviewView: UIViewRepresentable {
     }
 }
 
-/// "Pair with <name>? Code 4821", Cancel / Pair (V2-PLAN.md M4). The code is what makes the tap safe: the
+/// "Pair with <name>? Code 482 193", Cancel / Pair (V2-PLAN.md M4). The code is what makes the tap safe: the
 /// phone cannot tell a laptop's request from one sent by another app on the phone, but only the real laptop
 /// shows the same code (in a notification and in `iceperch status`).
 struct PairPromptView: View {
@@ -286,8 +287,10 @@ struct PairPromptView: View {
                 .font(.headline)
                 .lineLimit(2)
                 .multilineTextAlignment(.center)
-            Text("Code \(prompt.code)")
+            Text("Code \(PairingCrypto.spaced(prompt.code))")
                 .font(.system(size: 30, weight: .bold, design: .rounded).monospacedDigit())
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
                 .accessibilityLabel("Code \(prompt.code.map(String.init).joined(separator: " "))")
             Text("Tap Pair only if the computer shows the same code.")
                 .font(.caption)

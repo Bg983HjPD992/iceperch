@@ -297,7 +297,7 @@ finding: loopback on the phone is shared by every app, so "it came through the c
   `PAIR_REQ` with its id and hostname. The phone shows "Pair with <hostname>? Code 4821" and does nothing
   until the user taps Pair. Without the tap, an app on the phone could pair itself. The phone cannot tell
   the laptop's request from one sent by an app on the phone, and the hostname is whatever the requester
-  claims, so a well-timed fake prompt could look real. The code closes that: both sides derive a 4-digit
+  claims, so a well-timed fake prompt could look real. The code closes that: both sides derive a 6-digit
   code from the exchange (a hash of both sides' nonces and public values), the laptop shows it in a desktop
   notification and in `iceperch status`, and the prompt says to tap Pair only if the codes match. Then the phone generates a 32-byte key, stores it in the
   Keychain against the laptop's id, and returns it (`PAIR_OK`). The laptop keeps it in

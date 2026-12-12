@@ -75,9 +75,10 @@ class NotificationPolicy:
         info = info or {}
         # Pairing (M4): the code to compare with the phone's prompt, once per pairing attempt.
         if pair_code and pair_code != self._pair_code:
-            notes.append(Note("pair", f"Pair iPhone: code {pair_code}",
+            code = f"{pair_code[:3]} {pair_code[3:]}" if len(pair_code) == 6 else pair_code
+            notes.append(Note("pair", f"Pair iPhone: code {code}",
                               f"The iPhone asks whether to pair with this computer. Tap Pair on it only if it "
-                              f"shows {pair_code}."))
+                              f"shows {code}."))
         elif self._pair_code and not pair_code:
             notes.append(Note("pair-done", ""))  # paired, cancelled or timed out: take the code off the screen
         self._pair_code = pair_code

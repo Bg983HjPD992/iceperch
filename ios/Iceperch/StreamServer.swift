@@ -11,7 +11,7 @@ import IceperchProtocol
 /// Loopback is shared by every app on the phone, so a connection here proves nothing by itself. Proto 2:
 /// every connection starts with HELLO {proto, app, id, nonce} and nothing else until the laptop proves it
 /// holds the key from pairing (AUTH). A laptop without one may only ask to pair, which needs a tap on the
-/// phone after comparing a 4-digit code with the laptop's. The handshake logic is `PhoneHandshake`
+/// phone after comparing a 6-digit code with the laptop's. The handshake logic is `PhoneHandshake`
 /// (IceperchKit); this class does its I/O, timers and prompt.
 ///
 /// All state lives on `queue`; the public methods may be called from any thread.
@@ -35,14 +35,13 @@ final class StreamServer: @unchecked Sendable {
         var code: String
     }
 
-    /// An unauthenticated laptop must send AUTH or PAIR_REQ within this, or the one client slot is freed.
+    /// An unauthenticated laptop must pass AUTH, or get as far as the pairing prompt, within this, or the
+    /// one client slot is freed. A real laptop does either in milliseconds; this also stops a peer from
+    /// sitting between PAIR_KEY and the reveal.
     static let authDeadline: TimeInterval = 3
     /// An unanswered prompt gives up after this (the laptop waits 185 s). Long enough for someone who
     /// isn't at the desk: every new attempt means a new code on both screens.
     static let promptTimeout: TimeInterval = 180
-    /// After a prompt ends without pairing, a new PAIR_REQ within this is refused as busy, so a hostile
-    /// app cannot put the prompt back up the moment it is dismissed.
-    static let promptGap: TimeInterval = 3
 
     /// The HELLO/FORMAT contents, read on every new connection.
     var formatInfo: @Sendable () -> FormatInfo
@@ -81,7 +80,9 @@ final class StreamServer: @unchecked Sendable {
     private var viewing = true
     private var rttMs: Double?
     private var promptOpen = false
-    private var promptEnded = Date.distantPast
+    /// When the next PAIR_REQ may be taken: 3 s after a prompt, and growing after every attempt that got
+    /// our PAIR_KEY and went away before the prompt (PAIRING.md "Rate limits").
+    private var pairLimiter = PairingLimiter()
     private var promptTimer: DispatchWorkItem?
     /// Connections a laptop closed before sending anything: a proto 1 laptop refusing our HELLO.
     private var silentCloses: [Date] = []
@@ -223,8 +224,8 @@ final class StreamServer: @unchecked Sendable {
         client.start(hello: handshake.hello(app: formatInfo().app))
         queue.asyncAfter(deadline: .now() + Self.authDeadline) { [weak self, weak client] in
             guard let self, let client, client === self.client, !client.authenticated,
-                  !client.handshake.isPairing else { return }
-            client.close("no AUTH or PAIR_REQ within \(Int(Self.authDeadline)) s")
+                  !client.handshake.isPrompting else { return }
+            client.close("not authenticated or prompting within \(Int(Self.authDeadline)) s")
         }
     }
 
@@ -233,8 +234,8 @@ final class StreamServer: @unchecked Sendable {
     fileprivate func clientHandshake(_ which: Client, _ message: Message) {
         guard which === client else { return }
         do {
-            let actions = try which.handshake.handle(message, promptAllowed: { [unowned self] in
-                !self.promptOpen && Date().timeIntervalSince(self.promptEnded) >= Self.promptGap
+            let actions = try which.handshake.handle(message, pairWait: { [unowned self] in
+                self.promptOpen ? PairingLimiter.gap : self.pairLimiter.wait()
             })
             perform(actions, which)
         } catch {
@@ -285,7 +286,7 @@ final class StreamServer: @unchecked Sendable {
         promptTimer = nil
         if promptOpen {
             promptOpen = false
-            promptEnded = Date()
+            pairLimiter.promptEnded()
             onPrompt(nil)
         }
     }
@@ -314,6 +315,10 @@ final class StreamServer: @unchecked Sendable {
         client = nil
         setHasClient(false)
         if which.handshake.isPrompting { closePrompt() }
+        if which.handshake.abortedBeforePrompt {
+            pairLimiter.aborted()
+            log("pairing attempt ended before the prompt; next one in \(Int(pairLimiter.wait())) s")
+        }
         if !which.authenticated && !which.receivedAny {
             // A proto 1 laptop reads our HELLO, refuses "proto 2" and closes without a word. (A proto 2
             // laptop always answers HELLO at once.) Twice within 10 s: tell the user to update it.

@@ -36,11 +36,16 @@ public enum PairingCrypto {
         return key.withUnsafeBytes { Data($0) }
     }
 
-    /// The 4-digit code both sides show.
+    /// The 6-digit code both sides show (as "482 193": see `spaced`).
     public static func code(shared: Data, transcript: Data) -> String {
         let bytes = hkdf(shared, salt: transcript, info: "iceperch code", count: 4)
         let n = bytes.reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
-        return String(format: "%04u", n % 10000)
+        return String(format: "%06u", n % 1_000_000)
+    }
+
+    /// "482193" → "482 193", for reading and comparing.
+    public static func spaced(_ code: String) -> String {
+        code.count == 6 ? String(code.prefix(3)) + " " + String(code.suffix(3)) : code
     }
 
     public static func key(shared: Data, transcript: Data) -> Data {
@@ -161,6 +166,9 @@ public final class PhoneHandshake {
     /// The laptop has sent PAIR_REQ on this connection (it holds the slot while the user decides).
     public var isPairing: Bool { request != nil }
     public var isPrompting: Bool { code != nil && !answered }
+    /// The laptop got our PAIR_KEY but never revealed a value matching its commitment: what a go-between
+    /// grinding for a code would do (PAIRING.md "Rate limits"). Counts against `PairingLimiter`.
+    public var abortedBeforePrompt: Bool { request != nil && code == nil }
 
     private let keyFor: (String) -> Data?
     private let makePrivateKey: () -> Curve25519.KeyAgreement.PrivateKey
@@ -197,15 +205,17 @@ public final class PhoneHandshake {
         return Encode.object(.refused, fields)
     }
 
-    /// A message received before AUTH. `promptAllowed` is asked when a PAIR_REQ comes in: false (another
-    /// prompt is up, or one just ended) refuses it as busy. Throws on a malformed message: close.
-    public func handle(_ message: Message, promptAllowed: () -> Bool) throws -> [Action] {
+    /// A message received before AUTH. `pairWait` is asked when a PAIR_REQ comes in: seconds before one may
+    /// be taken (another prompt is up, or `PairingLimiter` says wait); above 0 refuses it as busy with
+    /// that `retry_s`. Throws on a malformed message: close.
+    public func handle(_ message: Message, pairWait: () -> TimeInterval) throws -> [Action] {
         guard authenticatedLaptop == nil else { return [] }
         switch message.knownType {
         case .auth:
             return try handleAuth(Decode.object(message.payload))
         case .pairRequest where request == nil:
-            guard promptAllowed() else { return [refuse(.busy, retryS: 3)] }
+            let wait = pairWait()
+            guard wait <= 0 else { return [refuse(.busy, retryS: wait.rounded(.up))] }
             let body = try Decode.object(message.payload)
             guard body["proto"] as? Int == Wire.protoVersion else { return [refuse(.proto)] }
             let laptopID = try Self.id(body["id"])
@@ -277,5 +287,41 @@ public final class PhoneHandshake {
     static func bytes(_ value: Any?, _ count: Int, _ what: String) throws -> Data {
         guard let text = value as? String, let data = Data(hex: text, count: count) else { throw PairingError.bad(what) }
         return data
+    }
+}
+
+
+/// The phone's limit on pairing attempts (PAIRING.md "Rate limits"). A go-between that plays the laptop
+/// can work out the phone's code as soon as it has our PAIR_KEY, and hang up before revealing if the code
+/// is not the one it wants; without a limit it could try every code in seconds, unseen, since the prompt
+/// only appears after the reveal. So each such attempt makes the next PAIR_REQ wait: 3 s, doubling, up to
+/// 5 minutes; the count is forgotten after 10 quiet minutes. A real laptop reveals at once and never pays
+/// this. A prompt that ends (Pair, Cancel, timeout) also holds off the next one for 3 s.
+public struct PairingLimiter: Sendable {
+    public static let gap: TimeInterval = 3
+    public static let maxWait: TimeInterval = 300
+    public static let forgetAfter: TimeInterval = 600
+
+    private var notBefore = Date.distantPast
+    private var strikes = 0
+    private var lastAbort = Date.distantPast
+
+    public init() {}
+
+    /// Seconds before a PAIR_REQ may be taken; 0 = now.
+    public func wait(now: Date = Date()) -> TimeInterval {
+        max(0, notBefore.timeIntervalSince(now))
+    }
+
+    public mutating func promptEnded(now: Date = Date()) {
+        notBefore = max(notBefore, now.addingTimeInterval(Self.gap))
+    }
+
+    public mutating func aborted(now: Date = Date()) {
+        if now.timeIntervalSince(lastAbort) > Self.forgetAfter { strikes = 0 }
+        strikes += 1
+        lastAbort = now
+        let wait = min(Self.gap * pow(2, Double(strikes - 1)), Self.maxWait)
+        notBefore = max(notBefore, now.addingTimeInterval(wait))
     }
 }

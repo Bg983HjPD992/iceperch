@@ -36,6 +36,7 @@ import argparse
 import collections
 import json
 import logging
+import math
 import os
 import signal
 import socket
@@ -56,8 +57,8 @@ from iceperch import protocol as P  # noqa: E402
 
 log = logging.getLogger("fakephone")
 
-AUTH_DEADLINE_S = 3.0  # an unauthenticated laptop must send AUTH or PAIR_REQ within this, or lose the slot
-PROMPT_GAP_S = 3.0     # after a prompt ends unpaired, the next PAIR_REQ within this is refused "busy"
+AUTH_DEADLINE_S = 3.0  # an unauthenticated laptop must pass AUTH or reach the prompt within this, or lose the slot
+# After a prompt, and growing after attempts that got PAIR_KEY and left before the prompt: PA.PairingLimiter.
 PAIR_TIMEOUT_S = 180.0  # the prompt gives up after this (3 min, like the app)
 
 PATTERNS = {"rear": "smpte", "front": "colors"}  # both cheap to generate at 1080p
@@ -102,8 +103,9 @@ class Client:
 
     # -- pairing and AUTH (proto 2) ----------------------------------------
     def _auth_deadline(self) -> None:
-        if not self.authed and self.pairing is None and not self.closed:
-            self.close("no AUTH or PAIR_REQ in time")
+        prompting = self.pairing is not None and self.pairing.code is not None
+        if not self.authed and not prompting and not self.closed:
+            self.close("not authenticated or prompting in time")
 
     def refuse(self, reason: str, **extra) -> None:
         log.info("REFUSED %s", reason)
@@ -135,8 +137,9 @@ class Client:
             self.authed = True
             self.phone.request_keyframe()
         elif msg.type == P.MsgType.PAIR_REQ and self.pairing is None:
-            if self.phone.prompt_busy():
-                return self.refuse("busy", retry_s=PROMPT_GAP_S)
+            wait = self.phone.pair_wait()
+            if wait > 0:
+                return self.refuse("busy", retry_s=float(math.ceil(wait)))
             self.pairing = PA.PhonePairing(phone_id=self.phone.state.phone_id, phone_nonce=self.nonce,
                                            request=P.parse_json(msg.payload))
             self.send_control(P.pack_json(P.MsgType.PAIR_KEY, self.pairing.key_message()))
@@ -200,6 +203,8 @@ class Client:
             self.prompt_timer.cancel()
             if self.pairing is not None and self.pairing.key is not None:
                 self.phone.prompt_ended()
+        if self.pairing is not None and self.pairing.code is None:
+            self.phone.pair_aborted()
         log.info("client %s closed (%s); sent %d frames, dropped %d",
                  self.addr, why, self.frames_sent, self.frames_dropped)
         try:
@@ -309,7 +314,7 @@ class FakePhone:
         self.loop = GLib.MainLoop()
         self.state = PhoneState(args.state)
         self.prompt_open = False
-        self.prompt_ended_at = -1e9
+        self.limiter = PA.PairingLimiter()
 
         self.pipeline = Gst.parse_launch(
             f"videotestsrc name=src is-live=true pattern={self._pattern()} "
@@ -446,9 +451,16 @@ class FakePhone:
             client.start()
             self.request_keyframe()
 
-    def prompt_busy(self) -> bool:
+    def pair_wait(self) -> float:
+        """Seconds before a PAIR_REQ may be taken (0: now)."""
         with self.lock:
-            return self.prompt_open or time.monotonic() - self.prompt_ended_at < PROMPT_GAP_S
+            return PA.PairingLimiter.GAP_S if self.prompt_open else self.limiter.wait(time.monotonic())
+
+    def pair_aborted(self) -> None:
+        with self.lock:
+            self.limiter.aborted(time.monotonic())
+            log.info("pairing attempt ended before the prompt; next one in %.0f s",
+                     self.limiter.wait(time.monotonic()))
 
     def prompt_started(self) -> None:
         with self.lock:
@@ -458,7 +470,7 @@ class FakePhone:
         with self.lock:
             if self.prompt_open:
                 self.prompt_open = False
-                self.prompt_ended_at = time.monotonic()
+                self.limiter.prompt_ended(time.monotonic())
 
     def client_gone(self, client: Client) -> None:
         with self.lock:

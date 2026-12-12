@@ -55,16 +55,23 @@ pairing is an authenticated key exchange instead, with a short code the user com
 2. Phone → PAIR_KEY with its ephemeral X25519 public value `pub_p`.
 3. Laptop → PAIR_REVEAL `pub_l, nl`; the phone checks the commitment.
 4. Both: `shared = X25519`, `T = SHA256(transcript of ids, name, both nonces, both public values)`,
-   `code = HKDF(shared, T, "iceperch code") mod 10000`, `key = HKDF(shared, T, "iceperch key")`.
+   `code = HKDF(shared, T, "iceperch code") mod 1 000 000` (6 digits), `key = HKDF(shared, T, "iceperch key")`.
 5. The laptop shows the code (desktop notification and `iceperch status`); the phone shows
-   "Pair with <hostname>? Code 4821. Tap Pair only if the computer shows the same code." Pair → PAIR_OK
+   "Pair with <hostname>? Code 482 193. Tap Pair only if the computer shows the same code." Pair → PAIR_OK
    with `HMAC(key, "iceperch-pair-ok" ‖ T)` as key confirmation; both store the key.
 
 This is the commit-then-reveal short-authentication-string pattern (as in Bluetooth numeric comparison and
 ZRTP). A go-between has to run its own exchange with each side. Because the laptop commits first and the
 phone's value arrives after the go-between had to commit its own, it can't choose values that make the two
-codes match. Its odds are 1 in 10 000 per attempt, each attempt needs the user to tap Pair against
-mismatched codes, and prompts are rate-limited.
+codes match: 1 in a million per attempt.
+
+That holds per attempt, so what matters is how many attempts it gets. Facing the phone, the go-between
+plays the laptop: it commits, receives `pub_p`, and can then compute the phone's code itself, before
+revealing and before the phone shows anything. If the code is not the one the laptop is showing, it hangs
+up and tries again. The first version of this design limited only prompts, so these silent attempts were
+free and a 4-digit code could be found in seconds (found in our own review, 2026-12-11). Now every attempt
+that got PAIR_KEY and ended before the prompt counts against the phone's limit (next section), and the
+code has 6 digits.
 
 The key itself never crosses the wire. Nothing secret is stored before the user taps Pair.
 
@@ -78,9 +85,14 @@ The key itself never crosses the wire. Nothing secret is stored before the user 
 
 ### Rate limits and slots
 
-The phone serves one laptop at a time. An unauthenticated peer must send AUTH or PAIR_REQ within 3 s or
-it is dropped. Only one pairing prompt exists at a time, and a new PAIR_REQ within 3 s of a prompt ending
-without pairing is refused `busy`. An unanswered prompt gives up after 3 minutes. The laptop's
+The phone serves one laptop at a time. An unauthenticated peer must pass AUTH or reach the prompt (a
+valid PAIR_REVEAL) within 3 s or it is dropped, so it can neither hold the slot nor sit between PAIR_KEY
+and the reveal. Only one pairing prompt exists at a time, and a new PAIR_REQ within 3 s of a prompt ending
+is refused `busy`. Each attempt that got PAIR_KEY and ended before the prompt makes the next PAIR_REQ wait
+3 s, then 6, 12, 24 ... up to 5 minutes (refused `busy` with that `retry_s`); the count is forgotten after
+10 minutes without one. A real laptop reveals at once, so only a cable pulled mid-pairing costs it 3 s.
+Against a go-between this leaves about 7 tries in the 3 minutes a laptop shows its code: odds about 1 in
+140 000 with 6 digits. An unanswered prompt gives up after 3 minutes. The laptop's
 notification with the code stays on screen until pairing ends (paired, cancelled or timed out) and is then
 closed, so a stale code never sits next to a new one. The laptop waits 30 s before asking a phone again
 after Cancel.
@@ -101,7 +113,7 @@ a proto 1 phone with "update the app" in `iceperch status`.
 
 | Attacker | Can | Cannot |
 |---|---|---|
-| Another app on the phone, Iceperch open | Connect to 7341 and receive HELLO (`proto, app`, a random pairing id, a nonce). Send PAIR_REQ and get a prompt on screen (at most one per ~3 s, each needing a tap). Hold the client slot for up to 3 s at a time (denial of service). | Get FORMAT, video or audio. Pair without the user tapping Pair. Make its prompt show the code the real laptop shows, except by 1-in-10 000 luck. |
+| Another app on the phone, Iceperch open | Connect to 7341 and receive HELLO (`proto, app`, a random pairing id, a nonce). Send PAIR_REQ and get a prompt on screen (at most one per ~3 s, and fewer once it abandons attempts; each needing a tap). Hold the client slot for up to 3 s at a time (denial of service). | Get FORMAT, video or audio. Pair without the user tapping Pair. Make its prompt show the code the real laptop shows, except by 1-in-10 000 luck. |
 | Another app on the phone, Iceperch closed, listening on 7341 ("fake phone") | Take the laptop's connection and receive its AUTH (useless: it binds the attacker's own nonce) or PAIR_REQ. Show its own fake prompt, if it is the foreground app. | Pass the laptop's check of AUTH_OK without the key, so the laptop takes no video from it. Relay a pairing between the laptop and the real app without the codes differing. |
 | Another local user on the laptop | Reach the phone through usbmuxd. | Read the owner's key (0600). Pair without a tap on the phone. |
 | Someone who reads the owner's `pairing.json` | Authenticate as that laptop, and receive video whenever the phone is plugged into their machine with the app open. | Anything once the user taps Forget on the phone. |
@@ -117,20 +129,22 @@ a proto 1 phone with "update the app" in `iceperch status`.
    while Iceperch is closed, it can pair with the laptop by showing its own matching code. The laptop then
    takes video from that app. The user has to start pairing in the wrong app, and the laptop's
    notification names only the code, not the app. Is that acceptable for 1.1?
-3. **Denial of service by an app on the phone**, by holding the single slot (3 s at a time) or by asking
-   to pair over and over (one prompt per ~3 s). The user can see it, but cannot stop it except by deleting
-   the app.
+3. **Denial of service by an app on the phone**, by holding the single slot (3 s at a time), by asking
+   to pair over and over (one prompt per ~3 s), or by abandoning attempts on purpose so the phone makes
+   the next pairing wait (up to 5 minutes; a paired laptop is not affected, AUTH has no such limit). The
+   user can see the prompts, but cannot stop them except by deleting the app.
 4. **No encryption on USB.** Deliberate (see "Not goals"). Wi-Fi in M6 adds it, keyed from this pairing.
 5. **Pairing ids are stable per install.** An app on the phone can read the phone's pairing id from HELLO.
    It is random and used by nothing else, but it is a stable identifier while Iceperch stays installed.
-6. **4-digit code.** 1/10 000 per attempt against an active go-between, each attempt needing a user tap. We
-   chose 4 digits so people actually compare them. 6 digits would be easy if a reviewer thinks it matters.
+6. **6-digit code, limited attempts.** 1 in a million per attempt, and about 7 attempts while a laptop
+   shows its code. It was 4 digits until our own review found the abandoned-attempt problem above; 6 is
+   what Bluetooth uses and, shown as "482 193", still easy to compare.
 7. **Name spoofing.** The hostname in the prompt is whatever the requester claims. The code is the
    defence; the prompt says to compare it.
 
 ## Questions for the reviewer
 
-- Is commit-then-reveal with a 4-digit SAS enough here, or should the laptop also confirm (e.g. typing
+- Is commit-then-reveal with a 6-digit SAS and the attempt limit enough here, or should the laptop also confirm (e.g. typing
   the phone's code), which would close limit 1 at the cost of a step?
 - Is HKDF with the transcript hash as salt (and labels as info) a sound way to derive the code and the key
   from one X25519 result?

@@ -19,7 +19,7 @@ enum Vectors {
     static let shared = "c9ea6a3f79a000b60b076d4afc990b272f3f0b5aaa3f0b8713c209273e363863"
     static let commit = "cc1bf1c8c342414d9d662ed9fe1fbdf3b9f8382ca5ad0b4b4c97d24403ee2fe8"
     static let transcript = "39f55a65dfdf5b1597ccd7bf561efaa7474df917c491af52e46cbc56ff25cd8c"
-    static let code = "6061"
+    static let code = "746061"
     static let key = "f77eebce55aaeead751e34914ea82b534fd81fd065586b8bdafb9ad6b5eb6aa3"
     static let pairOKMac = "7f8d980037d1f5bd2e8f0871fff78c17d0477950acb33792ed4346cc992b790c"
     static let authLaptop = "2d20610ad8f8b9b505a080d11df9f43b811bb78f71c18f498ef9d139240192ef"
@@ -120,11 +120,11 @@ enum Vectors {
 
     @Test func pairsThenAuthenticatesWithTheVectors() throws {
         let h = handshake()
-        let keyReply = sent(try h.handle(pairRequest, promptAllowed: { true }).first)
+        let keyReply = sent(try h.handle(pairRequest, pairWait: { 0 }).first)
         #expect(keyReply.0 == .pairKey)
         #expect(keyReply.1["pub"] as? String == Vectors.phonePub)
         #expect(h.isPairing)
-        #expect(try h.handle(reveal, promptAllowed: { true }) == [.prompt(name: "latitude", code: Vectors.code)])
+        #expect(try h.handle(reveal, pairWait: { 0 }) == [.prompt(name: "latitude", code: Vectors.code)])
         #expect(h.isPrompting)
         let (laptop, ok) = try #require(h.answer(accept: true))
         #expect(laptop?.key.hex == Vectors.key)
@@ -135,35 +135,90 @@ enum Vectors {
 
         // AUTH, now with the key the app would have stored.
         let stored = handshake(keys: [Vectors.laptopID: laptop!.key])
-        let actions = try stored.handle(auth, promptAllowed: { true })
+        let actions = try stored.handle(auth, pairWait: { 0 })
         #expect(sent(actions.first).1["mac"] as? String == Vectors.authPhone)
         #expect(actions.last == .authenticated(laptopID: Vectors.laptopID))
         #expect(stored.authenticatedLaptop == Vectors.laptopID)
     }
 
     @Test func unknownLaptopAndWrongKeyAreRefused() throws {
-        #expect(refusal(try handshake().handle(auth, promptAllowed: { true })) == "unknown")
+        #expect(refusal(try handshake().handle(auth, pairWait: { 0 })) == "unknown")
         let wrong = handshake(keys: [Vectors.laptopID: Data(repeating: 7, count: 32)])
-        #expect(refusal(try wrong.handle(auth, promptAllowed: { true })) == "bad-mac")
+        #expect(refusal(try wrong.handle(auth, pairWait: { 0 })) == "bad-mac")
         #expect(wrong.authenticatedLaptop == nil)
     }
 
     @Test func busyWhilePromptNotAllowed() throws {
-        #expect(refusal(try handshake().handle(pairRequest, promptAllowed: { false })) == "busy")
+        let actions = try handshake().handle(pairRequest, pairWait: { 47.2 })
+        #expect(refusal(actions) == "busy")
+        guard case .refuse(let data)? = actions.first else { Issue.record("no refusal"); return }
+        var reader = MessageReader()
+        reader.feed(data)
+        #expect(try Decode.object(reader.next()!.payload)["retry_s"] as? Double == 48)
+    }
+
+    @Test func abortedBeforePromptIsOnlyAfterPairKey() throws {
+        let h = handshake()
+        #expect(!h.abortedBeforePrompt)  // connected, nothing sent: not a pairing attempt
+        _ = try h.handle(pairRequest, pairWait: { 0 })
+        #expect(h.abortedBeforePrompt)  // has our PAIR_KEY, no reveal yet: a grind attempt if it ends here
+        _ = try h.handle(reveal, pairWait: { 0 })
+        #expect(!h.abortedBeforePrompt)  // the prompt is up: the user sees this one
+    }
+
+    @Test func limiterDoublesUpToFiveMinutesAndForgets() {
+        var l = PairingLimiter()
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        #expect(l.wait(now: t0) == 0)
+        var waits: [TimeInterval] = []
+        var t = t0
+        for _ in 0..<9 {
+            l.aborted(now: t)
+            let w = l.wait(now: t)
+            waits.append(w)
+            t = t.addingTimeInterval(w)  // the attacker comes back the moment it may
+            #expect(l.wait(now: t) == 0)
+        }
+        #expect(waits == [3, 6, 12, 24, 48, 96, 192, 300, 300])
+        // Within the 3 minutes a laptop shows its code, a grinder gets this many tries:
+        var tries = 0, elapsed: TimeInterval = 0
+        for w in waits where elapsed <= 180 { tries += 1; elapsed += w }
+        #expect(tries <= 7)
+        // Ten quiet minutes later, a cable pulled mid-pairing costs only 3 s again.
+        l.aborted(now: t.addingTimeInterval(601))
+        #expect(l.wait(now: t.addingTimeInterval(601)) == 3)
+    }
+
+    @Test func limiterGapAfterPrompt() {
+        var l = PairingLimiter()
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        l.promptEnded(now: t0)
+        #expect(l.wait(now: t0) == 3)
+        #expect(l.wait(now: t0.addingTimeInterval(3)) == 0)
+        l.aborted(now: t0)
+        l.aborted(now: t0)
+        l.promptEnded(now: t0)  // a prompt never shortens a wait already earned
+        #expect(l.wait(now: t0) == 6)
+    }
+
+    @Test func codeIsSixDigitsAndSpaced() {
+        #expect(Vectors.code.count == 6)
+        #expect(PairingCrypto.spaced("746061") == "746 061")
+        #expect(PairingCrypto.spaced("007") == "007")
     }
 
     @Test func revealMustMatchCommitment() throws {
         let h = handshake()
-        _ = try h.handle(pairRequest, promptAllowed: { true })
+        _ = try h.handle(pairRequest, pairWait: { 0 })
         let other = message(.pairReveal, ["pub": Vectors.phonePub, "nonce": Vectors.laptopNonce.hex])
-        #expect(throws: PairingError.self) { try h.handle(other, promptAllowed: { true }) }
+        #expect(throws: PairingError.self) { try h.handle(other, pairWait: { 0 }) }
     }
 
     @Test func cancelAndTimeoutRefuse() throws {
         for (timedOut, reason) in [(false, "declined"), (true, "timeout")] {
             let h = handshake()
-            _ = try h.handle(pairRequest, promptAllowed: { true })
-            _ = try h.handle(reveal, promptAllowed: { true })
+            _ = try h.handle(pairRequest, pairWait: { 0 })
+            _ = try h.handle(reveal, pairWait: { 0 })
             let (laptop, action) = try #require(h.answer(accept: false, timedOut: timedOut))
             #expect(laptop == nil)
             #expect(refusal([action]) == reason)
@@ -173,7 +228,7 @@ enum Vectors {
 
     @Test func otherMessagesBeforeAuthAreSkipped() throws {
         let h = handshake()
-        #expect(try h.handle(Message(type: MessageType.keyframeRequest.rawValue), promptAllowed: { true }).isEmpty)
-        #expect(try h.handle(Message(type: MessageType.resume.rawValue), promptAllowed: { true }).isEmpty)
+        #expect(try h.handle(Message(type: MessageType.keyframeRequest.rawValue), pairWait: { 0 }).isEmpty)
+        #expect(try h.handle(Message(type: MessageType.resume.rawValue), pairWait: { 0 }).isEmpty)
     }
 }
