@@ -37,8 +37,9 @@ final class StreamServer: @unchecked Sendable {
 
     /// An unauthenticated laptop must send AUTH or PAIR_REQ within this, or the one client slot is freed.
     static let authDeadline: TimeInterval = 3
-    /// An unanswered prompt gives up after this (the laptop waits 65 s).
-    static let promptTimeout: TimeInterval = 60
+    /// An unanswered prompt gives up after this (the laptop waits 185 s). Long enough for someone who
+    /// isn't at the desk: every new attempt means a new code on both screens.
+    static let promptTimeout: TimeInterval = 180
     /// After a prompt ends without pairing, a new PAIR_REQ within this is refused as busy, so a hostile
     /// app cannot put the prompt back up the moment it is dismissed.
     static let promptGap: TimeInterval = 3

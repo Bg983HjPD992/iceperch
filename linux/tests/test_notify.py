@@ -123,8 +123,10 @@ class ServiceNotificationsTest(unittest.TestCase):
         return str(path)
 
     def notes(self) -> list[str]:
+        # fakephone pairs on its first connection, so a "Pair iPhone: code" note may come too, depending on
+        # whether a status tick fell inside the few ms the pairing took: ignore it here (see ReplacesTest).
         try:
-            return [l for l in self.record.read_text().splitlines() if l]
+            return [l for l in self.record.read_text().splitlines() if l and "Pair iPhone" not in l]
         except FileNotFoundError:
             return []
 
@@ -202,6 +204,67 @@ class ServiceNotificationsTest(unittest.TestCase):
         self.mux.attach(1, None)
         time.sleep(7)
         self.assertIsNone(svc.poll())
+
+
+class PairingNotificationTest(unittest.TestCase):
+    """The pairing code stays on screen until pairing ends, then the service closes it; a new code replaces
+    the old one (libnotify 0.8: --print-id / --replace-id). With a click action notify-send prints the id only
+    on closing, so the pairing notification has none: this fake prints it at once and exits, as the real one
+    does without an action."""
+
+    def test_new_code_replaces_and_end_closes(self):
+        with tempfile.TemporaryDirectory() as d:
+            record, closed, ids = Path(d) / "argv.txt", Path(d) / "closed.txt", Path(d) / "next-id"
+            ids.write_text("41\n")
+            fake = Path(d) / "notify-send"
+            fake.write_text(f'#!/bin/sh\necho "$*" | tr "\\n" " " >> {record}\necho >> {record}\n'
+                            # like the server: a replaced notification keeps its id
+                            f'for a; do case "$a" in --replace-id=*) echo "${{a#*=}}"; exit 0;; esac; done\n'
+                            f'cat {ids}\nexpr $(cat {ids}) + 1 > {ids}\n')
+            closer = Path(d) / "close"
+            closer.write_text(f'#!/bin/sh\necho "$1" >> {closed}\n')
+            for f in (fake, closer):
+                f.chmod(0o755)
+            saved = {k: os.environ.get(k) for k in ("ICEPERCH_NOTIFY_SEND", "ICEPERCH_NOTIFY_CLOSE")}
+            os.environ.update(ICEPERCH_NOTIFY_SEND=str(fake), ICEPERCH_NOTIFY_CLOSE=str(closer))
+            try:
+                n = NT.Notifier()
+            finally:
+                for k, v in saved.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+            policy = NT.NotificationPolicy()
+            lines = lambda p: p.read_text().splitlines() if p.exists() else []
+
+            def tick(t, code):
+                for note in policy.update(t, state="pairing" if code else "waiting", pair_code=code):
+                    n.send(note)
+
+            tick(0.0, "1111")
+            self.assertTrue(wait_for(lambda: len(lines(record)) == 1, timeout=5))
+            tick(1.0, "1111")  # same attempt: nothing new
+            tick(2.0, "2222")  # pairing timed out and started again before a tick saw it end
+            self.assertTrue(wait_for(lambda: len(lines(record)) == 2, timeout=5))
+            first, second = lines(record)
+            for line in (first, second):
+                self.assertIn("--urgency=critical", line)
+                self.assertNotIn("--action", line)
+                self.assertIn("--print-id", line)
+            self.assertNotIn("--replace-id", first)
+            self.assertIn("code 1111", first)
+            self.assertIn("--replace-id=41", second)
+            self.assertIn("code 2222", second)
+            tick(3.0, None)  # paired (or cancelled): the code goes
+            self.assertTrue(wait_for(lambda: lines(closed) == ["41"], timeout=5))  # replaced, so the same id
+            tick(4.0, "3333")  # cancelled, asked again 30 s later: a fresh notification, nothing to replace
+            self.assertTrue(wait_for(lambda: len(lines(record)) == 3, timeout=5))
+            self.assertNotIn("--replace-id", lines(record)[2])
+            tick(5.0, None)
+            self.assertTrue(wait_for(lambda: lines(closed) == ["41", "42"], timeout=5))
+            time.sleep(0.3)
+            self.assertEqual(len(lines(record)), 3)
 
 
 if __name__ == "__main__":

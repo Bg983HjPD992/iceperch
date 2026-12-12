@@ -80,8 +80,10 @@ The key itself never crosses the wire. Nothing secret is stored before the user 
 
 The phone serves one laptop at a time. An unauthenticated peer must send AUTH or PAIR_REQ within 3 s or
 it is dropped. Only one pairing prompt exists at a time, and a new PAIR_REQ within 3 s of a prompt ending
-without pairing is refused `busy`. An unanswered prompt gives up after 60 s. The laptop waits 30 s
-before asking a phone again after Cancel.
+without pairing is refused `busy`. An unanswered prompt gives up after 3 minutes. The laptop's
+notification with the code stays on screen until pairing ends (paired, cancelled or timed out) and is then
+closed, so a stale code never sits next to a new one. The laptop waits 30 s before asking a phone again
+after Cancel.
 
 ### Failure handling
 

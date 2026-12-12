@@ -176,8 +176,9 @@ On a connection whose HELLO names a phone the laptop has no key for (or one that
    control and format characters removed, ≤ 63 characters).
 5. Pair → the phone stores `key` against `laptop_id` (Keychain) and sends PAIR_OK
    `{mac: HMAC(key, "iceperch-pair-ok" ‖ T)}`; the laptop checks it and stores `key` against `phone_id`
-   (`~/.config/iceperch/pairing.json`, 0600). Cancel → REFUSED `declined`; no answer in 60 s → REFUSED
-   `timeout`. The laptop waits up to 65 s, PINGing every second meanwhile, as does the phone.
+   (`~/.config/iceperch/pairing.json`, 0600). Cancel → REFUSED `declined`; no answer in 3 minutes → REFUSED
+   `timeout`. The laptop waits up to 185 s, PINGing every second meanwhile, as does the phone. Each new
+   attempt has a new code; the laptop shows each in a notification that it closes when the attempt ends.
 6. The laptop continues with AUTH (step 3 of "Every connection").
 
 The key is never sent. The commitment means neither side can choose its public value after seeing the
@@ -190,7 +191,7 @@ needs a tap on the phone).
 |------------|------|-----------------|
 | `busy`     | a prompt is up or just ended | retries after `retry_s` |
 | `declined` | Cancel on the phone | waits 30 s before asking that phone again |
-| `timeout`  | nobody answered in 60 s | asks again on the next connection |
+| `timeout`  | nobody answered in 3 minutes | asks again on the next connection |
 | `unknown`  | AUTH from a laptop the phone has no key for (e.g. Forget on the phone) | pairs on the next connection; keeps its old key until a new pairing replaces it |
 | `bad-mac`  | AUTH with the wrong key | as `unknown` |
 | `proto`    | PAIR_REQ/AUTH with a `proto` the phone doesn't speak | shows "update Iceperch on this computer" |

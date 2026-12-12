@@ -39,7 +39,7 @@ _ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
 
 HANDSHAKE_STEP_S = 2.0   # each answer in the handshake must come within this
-PAIR_WAIT_S = 65.0       # for the user to compare codes and tap Pair (the phone gives up after 60 s)
+PAIR_WAIT_S = 185.0      # for the user to compare codes and tap Pair (the phone gives up after 180 s)
 DECLINED_BACKOFF_S = 30.0  # after Cancel on the phone, don't ask that phone again for this long
 
 

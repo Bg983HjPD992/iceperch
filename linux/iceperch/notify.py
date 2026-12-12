@@ -23,8 +23,16 @@ from dataclasses import dataclass, field
 log = logging.getLogger("iceperch.notify")
 
 APP_NOT_OPEN_AFTER_S = 5.0
-MIN_INTERVAL_S = {"connected": 60.0, "disconnected": 60.0, "hot": 600.0, "open-app": 0.0, "pair": 0.0}
+MIN_INTERVAL_S = {"connected": 60.0, "disconnected": 60.0, "hot": 600.0, "open-app": 0.0, "pair": 0.0,
+                  "pair-done": 0.0}
 CLICK_WAIT_S = 3600.0  # how long a shown notification can still be clicked
+# The pairing code (M4) is shown differently from the rest: it stays on screen until pairing ends (paired,
+# cancelled or timed out), and then the service closes it, so an old code never sits next to a new one. It has
+# no click action: with one, notify-send prints the notification's id only once it closes, too late to
+# replace or close it.
+CLOSE_ARGV = ["gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
+              "--object-path", "/org/freedesktop/Notifications",
+              "--method", "org.freedesktop.Notifications.CloseNotification"]
 
 
 CLICK_HINT = "Click for more information."
@@ -70,6 +78,8 @@ class NotificationPolicy:
             notes.append(Note("pair", f"Pair iPhone: code {pair_code}",
                               f"The iPhone asks whether to pair with this computer. Tap Pair on it only if it "
                               f"shows {pair_code}."))
+        elif self._pair_code and not pair_code:
+            notes.append(Note("pair-done", ""))  # paired, cancelled or timed out: take the code off the screen
         self._pair_code = pair_code
         if state == "connected" and self._state != "connected":
             what = ", ".join(x for x in (info.get("device"),
@@ -120,10 +130,17 @@ class Notifier:
         else:
             self.command = shutil.which("notify-send")
         self.opener = os.environ.get("ICEPERCH_OPEN") or shutil.which("xdg-open")
+        close = os.environ.get("ICEPERCH_NOTIFY_CLOSE")  # tests: a recorder instead of the real bus
+        self.close_argv = [close] if close else (CLOSE_ARGV if shutil.which("gdbus") else None)
         self._failed_once = False
+        self._lock = threading.Lock()
+        self._pair_id: str | None = None  # the pairing notification on screen, if any
 
     def send(self, note: Note) -> None:
         if self.command is None:
+            return
+        if note.key in ("pair", "pair-done"):
+            threading.Thread(target=self._pairing, args=(note,), daemon=True, name="notify").start()
             return
         # "default" is the action a click on the notification itself triggers; with an action, notify-send
         # waits until the notification is clicked or closed and prints the action's name.
@@ -131,6 +148,35 @@ class Notifier:
         argv = [self.command, "--app-name=Iceperch", "--icon=camera-web", "--action=default=More information",
                 note.summary, body]
         threading.Thread(target=self._run, args=(argv, note.help_url), daemon=True, name="notify").start()
+
+    def _pairing(self, note: Note) -> None:
+        with self._lock:  # one at a time, so a close never overtakes the notification it is closing
+            old, self._pair_id = self._pair_id, None
+            if note.key == "pair-done":
+                if old and self.close_argv:
+                    try:
+                        subprocess.run(self.close_argv + [old], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL, timeout=5)
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass
+                return
+            # libnotify 0.8+ prints the id (-p) and replaces a notification by id (-r); an older notify-send
+            # refuses the options, so it is asked again plainly.
+            base = [self.command, "--app-name=Iceperch", "--icon=camera-web", "--urgency=critical"]
+            text = [note.summary, note.body]
+            for argv in (base + ["--print-id"] + ([f"--replace-id={old}"] if old else []) + text, base + text):
+                try:
+                    r = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                       stderr=subprocess.DEVNULL, text=True, timeout=10)
+                except (OSError, subprocess.TimeoutExpired):
+                    break
+                if r.returncode == 0:
+                    first = r.stdout.strip().splitlines()[:1]
+                    self._pair_id = first[0] if first and first[0].isdigit() else None
+                    return
+            if not self._failed_once:
+                self._failed_once = True
+                log.info("desktop notifications are not available; skipping them")
 
     def _run(self, argv: list[str], url: str) -> None:
         try:

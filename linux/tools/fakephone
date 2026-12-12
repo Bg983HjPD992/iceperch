@@ -20,7 +20,7 @@ nonce}; video only after the laptop's AUTH checks out. A laptop without a key fo
 answered as `--pair` says (the stand-in for the user's tap):
   --pair accept      tap Pair (default), after --pair-delay S
   --pair decline     tap Cancel
-  --pair ignore      never tap (the phone gives up after 60 s, or --pair-timeout S)
+  --pair ignore      never tap (the phone gives up after 180 s, or --pair-timeout S)
   --state FILE       keep the phone's id and its paired laptops' keys in FILE (JSON), so a test can give it a
                      key, a wrong key or none; default: in memory, a new id per run
   --bad-auth         answer a good AUTH with a wrong AUTH_OK (an impostor phone)
@@ -58,7 +58,7 @@ log = logging.getLogger("fakephone")
 
 AUTH_DEADLINE_S = 3.0  # an unauthenticated laptop must send AUTH or PAIR_REQ within this, or lose the slot
 PROMPT_GAP_S = 3.0     # after a prompt ends unpaired, the next PAIR_REQ within this is refused "busy"
-PAIR_TIMEOUT_S = 60.0  # the prompt gives up after this
+PAIR_TIMEOUT_S = 180.0  # the prompt gives up after this (3 min, like the app)
 
 PATTERNS = {"rear": "smpte", "front": "colors"}  # both cheap to generate at 1080p
 # GStreamer colorimetry (range:matrix:transfer:primaries) per CLIENT matrix: the phone's 601 is SPS VUI 6/1/6
@@ -555,7 +555,7 @@ def main() -> int:
                     help="how the stand-in user answers a pairing prompt (default accept)")
     ap.add_argument("--pair-delay", type=float, default=0.0, metavar="S", help="answer the prompt after S seconds")
     ap.add_argument("--pair-timeout", type=float, default=PAIR_TIMEOUT_S, metavar="S",
-                    help="an unanswered prompt gives up after S seconds (default 60)")
+                    help="an unanswered prompt gives up after S seconds (default 180)")
     ap.add_argument("--state", metavar="FILE", help="keep the phone id and laptop keys here (JSON)")
     ap.add_argument("--bad-auth", action="store_true", help="answer AUTH with a wrong AUTH_OK")
     ap.add_argument("-v", "--verbose", action="store_true")
