@@ -158,7 +158,10 @@ class DeviceViewers(Viewers):
                 self._scan()
                 continue
             timeout = max(0.0, next_rescan - time.monotonic())
-            ready, _, _ = select.select([self._ino], [], [], min(timeout, 0.5))
+            # poll, not select: select fails once the fd number reaches 1024.
+            poller = select.poll()
+            poller.register(self._ino, select.POLLIN)
+            ready = poller.poll(int(min(timeout, 0.5) * 1000))
             if ready:
                 opened = self._drain()
                 if opened:

@@ -159,3 +159,12 @@ after each reconnect; 10 app background/foreground cycles added 10 fds.
   with correct colours while unplugged, live video on plug-in, placeholder back after unplug.
 - **Notification volume (2026-12-11).** The owner finds them "a bit much" (they keep notifications off) but
   leaves them as they are for the beta. Wait for testers' reports before changing which ones fire.
+- **Viewer watch past 1024 fds: fixed 2026-12-12.** `viewers.py` waited on its inotify fd with
+  `select.select`, which refuses fd numbers ≥ 1024. A full test run (the leak in the test process takes it
+  to ~1150 fds) failed both `DeviceViewersTest` tests, and the service would have stopped noticing camera
+  apps past 1024 open files. Now `select.poll()`; `test_viewers.HighFdTest` puts the inotify fd above 1024
+  (fails with the old code). Full run on /dev/video9: 151 tests, all viewer tests pass.
+- **Flaky under load: `test_decoder.FallbackTest.test_decodes_nothing_twice_falls_back` (2026-12-12).**
+  Failed once in a full run while two VMs were busy (VA still chosen after the second garbage branch);
+  passes alone 3/3. Probably VA produced a frame from the random data, so the branch did not count as
+  "decoded nothing". Not looked into yet.
