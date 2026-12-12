@@ -6,7 +6,7 @@ import UIKit
 /// Owns the camera, encoder and stream server, the status line, and the screen dimming.
 @MainActor @Observable
 final class AppModel {
-    static let dimAfter: TimeInterval = 10
+    static let dimAfter: TimeInterval = 20  // was 10 s: too quick in use (user, 2026-12-11)
     /// How long the phone charges with nobody connecting before the plugged-in hint shows.
     static let pluggedHintAfter: TimeInterval = 10
     nonisolated static let everConnectedKey = "everConnected"
@@ -153,6 +153,16 @@ final class AppModel {
             server.stop()
             encoder.invalidate()
             dimTimer?.invalidate()
+            restoreBrightness()
+        }
+    }
+
+    /// Leaving the screen (swipe up, app switcher, Control Center): give the screen its brightness back now,
+    /// while iOS still takes it. Streaming carries on; coming back wakes the screen (`setActive(true)`).
+    func resigning() {
+        dimTimer?.invalidate()
+        if dimmed {
+            dimmed = false
             restoreBrightness()
         }
     }

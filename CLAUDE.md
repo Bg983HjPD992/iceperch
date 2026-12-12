@@ -64,7 +64,7 @@ ios/               iOS app (built on the Mac only); see ios/PLAN.md
   face-driven AE/AF, automatic video HDR, 24–30 fps, portrait = 4K capture + centre 16:9 crop.
 - VideoToolbox H.264, real-time, low-latency rate control, no frame reordering. Convert AVCC → Annex B
   and prepend SPS/PPS to every IDR (see PROTOCOL.md).
-- Foreground only (iOS stops the camera in background): disable idle timer, dim screen after 10 s.
+- Foreground only (iOS stops the camera in background): disable idle timer, dim screen after 20 s.
 
 ## Git and machines
 

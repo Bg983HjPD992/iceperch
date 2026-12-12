@@ -21,6 +21,9 @@ struct IceperchApp: App {
             switch phase {
             case .active: model.setActive(true)
             case .background: model.setActive(false)
+            // The brightness must be put back here, at the start of the swipe: by `.background` iOS ignores
+            // it, and the home screen stayed at the dimmed level.
+            case .inactive: model.resigning()
             default: break
             }
         }
