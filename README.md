@@ -62,6 +62,26 @@ iceperch status
 If something doesn't work, `iceperch doctor` checks each step from the kernel module to the phone and says
 what to fix. Its output is safe to paste into a bug report (no hostname, user name or full phone serial).
 
+## Where it has been tested
+
+Results so far (V2-PLAN M1/M3). "Package" is the package for that system, checked with
+`linux/tests/package/pkg-check.sh` in a throwaway VM: install, reinstall, nothing left after removal, upgrade
+from `install.sh`, and Iriun Webcam's settings present at install (Iriun's files are never touched). VM rows
+were driven by `tools/fakephone`, not a real iPhone.
+
+| System | Kernel, v4l2loopback | Decoding | Install | Result |
+|---|---|---|---|---|
+| Linux Mint 22.3, Intel Iris Xe (the developer's laptop) | 7.0, 0.15.3 | GPU (VA-API) | `install.sh` | Daily use with an iPhone 14 Pro; Firefox, Chrome, Chromium, Zoom, OBS |
+| Ubuntu 24.04, updated (VM) | 7.0 (HWE), 0.15.3 | software | `iceperch.deb` | Package checks pass; with Iriun's settings both cameras appear; with Iriun's `v4l2loopback-dkms` 0.12.7 installed, the kernel's 0.15.3 still loads |
+| Ubuntu 24.04, original kernel (VM) | 6.8, 0.12-class | software | `iceperch.deb` | Package checks pass; only one virtual camera possible: with Iriun installed it is Iriun's, and Iceperch says so (notification, `iceperch doctor`) |
+| Ubuntu 26.04 (VM) | 7.0, 0.15.3 | software | `iceperch.deb` | Package checks pass; both cameras with Iriun's settings, also after a reboot |
+| Fedora 45 (VM) | 7.2, 0.15.4 (RPM Fusion) | software (OpenH264) | `.rpm` | Package checks pass; live 30 fps out |
+| Arch Linux (VM) | 7.3, 0.15.4 (`v4l2loopback-dkms`) | software (FFmpeg) | Arch package | Package checks pass; live 29.8 fps out |
+
+Not tested yet: NVIDIA and AMD graphics, a desktop PC, Secure Boot on, a real iPhone on Fedora or Arch. If you
+have one of these, a [report](https://github.com/Bg983HjPD992/iceperch/issues/new/choose) with `iceperch doctor`'s
+output helps a lot.
+
 ## Install on the iPhone
 
 Not on the App Store yet. To build it yourself you need a Mac with Xcode: open `ios/Iceperch.xcodeproj`,

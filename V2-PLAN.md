@@ -172,9 +172,18 @@ v1 assumes Ubuntu 24.04, Intel graphics and v4l2loopback 0.15.3. That covers one
     decoding.
 - **v4l2loopback:** handle 0.12 (Debian, older Ubuntu, Mint), 0.13+ and the module missing entirely, with a
   clear message in each case. Never break another app's loopback device.
+  *Status 2026-12-11: done (linux/PLAN.md step 17).* Each case has one explanation shared by status, doctor
+  and a notification; the service waits for the camera instead of exiting. On 0.13+ the package adds "iPhone
+  Camera" next to another app's camera through `/dev/v4l2loopback` and never reloads the module. Ubuntu
+  24.04's original 6.8 kernel ships a 0.12-class module (no control device); its HWE kernel (7.0) and 26.04
+  ship 0.15.3.
 - **usbmuxd:** check it is installed and running from udev on Fedora and Arch as well as Ubuntu.
+  *Status 2026-12-11: same upstream udev rule (SYSTEMD_WANTS) on Ubuntu, Fedora 45 and Arch (step 19); Arch
+  needs the package dependency. A real iPhone on Fedora/Arch is still to do.*
 - **Desktops:** no battery or lid, and the phone may sit further away; nothing in the service should assume
   a laptop.
+  *Status 2026-12-11: nothing in the service checks battery, lid or power; suspend is survived (step 9).
+  The owner's desktop is still to test.*
 - **More than one user logged in** (the package enables the service for every user). There is one virtual
   camera, and today's "already running" check is per user, so two sessions would fight over it. Only the
   user on the active seat (logind `Active` session) owns the camera and the phone; a background session's
@@ -185,6 +194,9 @@ v1 assumes Ubuntu 24.04, Intel graphics and v4l2loopback 0.15.3. That covers one
 - Test: the full v1 test suite plus a browser check on (a) the owner's desktop, (b) one AMD machine or VM
   with GPU passthrough, (c) Fedora and Arch in VMs with software decoding. Fill in a support table in the
   README from the results.
+  *Status 2026-12-11: (c) done: Fedora 45 (OpenH264, added as a software decoder: Fedora has no avdec_h264
+  without RPM Fusion) and Arch, live from fakephone at 30 fps. README "Where it has been tested" filled in.
+  (a), (b) and the two-account switch are still to do.*
 
 ### M2 — Usability
 
@@ -269,6 +281,13 @@ v1 assumes Ubuntu 24.04, Intel graphics and v4l2loopback 0.15.3. That covers one
     the page as the fallback); an update arrives through Software Updater; with Iriun installed, the
     package changes nothing of Iriun's and the conflict shows on the phone and in `doctor`; uninstall
     leaves no files behind.
+  - *Status 2026-12-11:* `iceperch.deb` built (debian/, linux/PLAN.md step 20); package checks pass in VMs on
+    Ubuntu 24.04 (6.8 and HWE 7.0) and 26.04: install, reinstall, nothing left after removal (App Center
+    uses "remove": enable links are dropped then too), upgrade from install.sh, Iriun's settings untouched.
+    Fedora (`packaging/fedora/iceperch.spec`) and Arch (`packaging/arch/PKGBUILD`) pass the same checks.
+    iceperch.com/linux offers the download (live when merged to main). Still to do: the Launchpad PPA
+    (owner creates it) and its key in the package, a GitHub release carrying iceperch.deb, the App Center
+    double-click check on a desktop VM, an update through Software Updater, COPR and AUR uploads.
 - **iPhone:** join the Apple Developer Program ($99/yr), move signing off the free team, then TestFlight.
   App Store review notes explain the companion Linux service and give a reviewer a way to see it work
   (a short screen recording, since reviewers have no Linux machine).
