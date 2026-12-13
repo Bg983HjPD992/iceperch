@@ -285,9 +285,14 @@ v1 assumes Ubuntu 24.04, Intel graphics and v4l2loopback 0.15.3. That covers one
     Ubuntu 24.04 (6.8 and HWE 7.0) and 26.04: install, reinstall, nothing left after removal (App Center
     uses "remove": enable links are dropped then too), upgrade from install.sh, Iriun's settings untouched.
     Fedora (`packaging/fedora/iceperch.spec`) and Arch (`packaging/arch/PKGBUILD`) pass the same checks.
-    iceperch.com/linux offers the download (live when merged to main). Still to do: the Launchpad PPA
-    (owner creates it) and its key in the package, a GitHub release carrying iceperch.deb, the App Center
-    double-click check on a desktop VM, an update through Software Updater, COPR and AUR uploads.
+    iceperch.com/linux offers the download (live when merged to main).
+  - *Status 2026-12-13:* the PPA is live: `ppa:iceperch/ppa` (team `iceperch` on Launchpad), source uploads
+    from `packaging/ppa/build-source.sh` (version `<version>~<release>.<n>`), built by Launchpad for noble
+    and resolute. The package ships the PPA's public key (FDCA 4815 ... 4328 1199) and adds the source;
+    pkg-check verifies apt fetches it. Update path checked in VMs on 24.04 and 26.04: the PPA's .2 .deb
+    installed as a download, .3 uploaded, apt offered and installed it, service and camera kept. Still to
+    do: a GitHub release carrying iceperch.deb, the App Center double-click check and Software Updater's
+    own window on a desktop VM (owner's eyes), COPR and AUR uploads.
 - **iPhone:** join the Apple Developer Program ($99/yr), move signing off the free team, then TestFlight.
   App Store review notes explain the companion Linux service and give a reviewer a way to see it work
   (a short screen recording, since reviewers have no Linux machine).
